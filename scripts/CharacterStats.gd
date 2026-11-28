@@ -27,6 +27,21 @@ const FLOOR_MAX_ANGLE := PI * 0.75
 ## free fall downhill. 20 px keeps it attached on slopes up to ~75°.
 const FLOOR_SNAP_LENGTH := 20.0
 
+## Issue #746: the SUPPORT cutoff — a floor contact only carries a
+## figure (gravity off, it can stand) while its normal keeps a real
+## component against the local gravity: dot(normal, -grav) above this
+## value. The #641 walkable rule (135°) counts vertical walls and
+## overhangs as floor too, so a bare is_on_floor()/dot > 0 test lets a
+## figure SHOVED into a cliff face report support while hanging in
+## mid-air — the gravity field's floating-point noise alone flips a
+## vertical wall's dot to +1e-6. 0.05 (~87° from vertical) sits far
+## above the noise and above the rounded-corner park slope, and still
+## below the steepest real walkable incline (~75°, see
+## FLOOR_SNAP_LENGTH), so every floor, ramp and incline supports while
+## wall and overhang contacts keep gravity on — a shoved figure slides
+## down the face to real ground instead of freezing on or riding it.
+const FLOOR_SUPPORT_EPS := 0.05
+
 ## View/aim (issue #67/#66: both teams aim the same way).
 const VIEW_SPEED := 2.2
 const VIEW_MAX := 1.2

@@ -1428,7 +1428,23 @@ func _tick_bat_push(delta: float) -> void:
 			body.global_position += vel * delta
 		var character := body as CharacterBody2D
 		if character != null:
-			if character.is_on_floor():
+			var supported := character.is_on_floor()
+			if supported:
+				# Issue #746: with the #641 walkable rule (floor_max_angle
+				# 135°) a WALL or overhang contact is also "on floor" — that
+				# is NOT a landing. Only a contact whose normal really points
+				# against the victim's local gravity ends the flight — the
+				# shared Stats.FLOOR_SUPPORT_EPS threshold, not a bare
+				# dot > 0 (the gravity field's ±1e-6 noise would pass a
+				# vertical wall and hang the victim on the face). Shoved
+				# against a cliff the victim keeps flying (and falling) until
+				# it reaches real ground or the BAT_FLIGHT_CAP — the old
+				# check ended the flight mid-air and the frozen figure hung
+				# on the wall face ("flying through the ground").
+				supported = character.get_floor_normal().dot(
+						-LevelTerrain.gravity_vector(character)) \
+						> Stats.FLOOR_SUPPORT_EPS
+			if supported:
 				if entry["air"]:
 					continue  # landed — this flight is over
 			else:

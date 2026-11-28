@@ -192,10 +192,30 @@ func _physics_process(delta: float) -> void:
 	if _dead:
 		return
 	_refresh_gravity_frame()
-	if not is_on_floor():
+	if not _floor_supports():
 		velocity += _aim_grav * GRAVITY * delta
 	_control(delta)
 	move_and_slide()
+
+
+## Issue #746: "on floor" alone is not "supported". The #641 walkable
+## rule (floor_max_angle = 135°) also counts VERTICAL WALLS and
+## overhangs as floor, so a figure SHOVED into a cliff face (the bat
+## launch or the jackhammer push) reports is_on_floor() while hanging
+## in mid-air: gravity never resumed, the residual push velocity kept
+## sliding it up the wall face and it froze against overhangs — the
+## pushed figure appeared to fly through the ground. A contact
+## supports the figure only when its normal really points against the
+## local gravity — see Stats.FLOOR_SUPPORT_EPS: the threshold must sit
+## above the gravity field's floating-point noise (a vertical wall's
+## dot is ±1e-6, not a clean 0), otherwise the shoved figure hangs on
+## the face exactly as before. A true wall/overhang contact keeps
+## gravity on, so the shoved figure slides back down to real ground
+## instead of riding the cliff face.
+func _floor_supports() -> bool:
+	if not is_on_floor():
+		return false
+	return get_floor_normal().dot(-_aim_grav) > Stats.FLOOR_SUPPORT_EPS
 
 
 ## Issue #293: the gravity field is no longer configured separately
