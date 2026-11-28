@@ -26,14 +26,23 @@ extends Node
 ##     dig that DOES open ground pops exactly one earthy star.
 ##  5. #721 REWORK (owner 2026-11-28): the spear and the shovel join
 ##     the CHARGED weapons (hold F picks the strike power); every melee
-##     strike WINDS UP before it lands (no damage mid-wind-up, the hit
-##     lands at the forward sweep's peak); the wind-up duration scales
-##     with the power; the spear's power scales its thrust REACH (a
-##     half-power thrust falls short); the shovel's power scales the
-##     dig carve (a stronger swing re-carves the same bore deeper, a
-##     weaker one is the historic no-op); the bat rests on the OPPOSITE
-##     side of the wielder (back carry, carry_sign -1) while the spear
-##     and the shovel keep the front carry.
+##     strike lands at the forward sweep's peak (no damage mid-sweep);
+##     the spear's power scales its thrust REACH (a half-power thrust
+##     falls short); the shovel's power scales the dig carve (a stronger
+##     swing re-carves the same bore deeper, a weaker one is the historic
+##     no-op); the bat rests on the OPPOSITE side of the wielder (back
+##     carry, carry_sign -1) while the spear and the shovel keep the
+##     front carry.
+##  6. #721 REWORK v3 (owner 2026-11-28, "spear, bat and shovel should
+##     go back in the process of powering, not after it"): while F is
+##     held the three melee weapons DRAW BACK along the aim, the offset
+##     growing linearly with the charge fraction (melee_charge_pullback,
+##     0 for every other weapon); the strike itself is pure FORWARD
+##     motion from the cocked position captured at the release
+##     (_melee_start — 0 for an instant fire that never charged); a
+##     CANCELLED charge eases its pull home instead of snapping; there
+##     is no post-release wind-up phase anymore (the bat's corridor hit
+##     lands at the sweep's peak, 0.1 s in — not behind a wind-up).
 ##
 ## Run headless: godot --headless res://tests/test_issue721.tscn
 ## Exit code 0 = pass.
@@ -254,24 +263,31 @@ func _ready() -> void:
 			"the plain ColorRect path must be off for the shovel")
 
 	# --- 4) Melee hit feedback ------------------------------------------------
-	# Spear: the thrust sweep damages the figure and pops the steel
-	# star AT the contact point (the victim's own warm star would come
-	# from Character.take_damage; the test victim has none).
+	# Spear: while F is held the spear DRAWS BACK and nothing is damaged
+	# (the strike is the release's forward lunge alone); the thrust sweep
+	# then damages the figure and pops the steel star AT the contact
+	# point (the victim's own warm star would come from
+	# Character.take_damage; the test victim has none).
 	var spear_victim := Victim.new()
 	spear_victim.add_to_group("player_team")
 	level.add_child(spear_victim)
 	spear_victim.global_position = gun.global_position + Vector2(40, 0)
 	gun.selected_weapon = 3
 	await _settle(2)
-	gun._thrust_spear(1.0)
+	gun._charging = true
+	gun._charge_time = 1.5
 	await _settle(8)
 	_check(spear_victim.health == 50,
-			"the spear WIND-UP must not damage yet — the strike is the"
-			+ " lunge, not the pull-back (health %s)"
+			"the POWERING pull-back must not damage — the strike is the"
+			+ " release, not the charge (health %s)"
 			% spear_victim.health)
-	await _settle(12)
+	gun._charging = false
+	gun._charge_time = 0.0
+	gun._thrust_spear(1.0)
+	await _settle(8)
 	_check(spear_victim.health == 50 - WeaponScript.SPEAR_DAMAGE,
-			"the spear sweep must damage the figure once (health %s)"
+			"the spear sweep must damage the figure once, with no"
+			+ " post-release wind-up (health %s)"
 			% spear_victim.health)
 	var stars := _hit_stars(level)
 	_check(stars.size() == 1,
@@ -299,14 +315,15 @@ func _ready() -> void:
 	gun.selected_weapon = 8
 	await _settle(2)
 	gun._swing_bat(1.0)
-	await _settle(8)
+	await _settle(2)
 	_check(bat_victim.health == 50,
-			"the bat WIND-UP must not damage yet — the strike lands at"
-			+ " the sweep's peak (health %s)"
+			"the bat strike lands at the sweep's PEAK, not on the release"
+			+ " (health %s)"
 			% bat_victim.health)
-	await _settle(14)
+	await _settle(8)
 	_check(bat_victim.health == 50 - WeaponScript.BAT_DAMAGE,
-			"the bat swing must damage the figure (health %s)"
+			"the bat swing must damage the figure within the forward sweep"
+			+ " — no wind-up phase after the powering (health %s)"
 			% bat_victim.health)
 	stars = _hit_stars(level)
 	_check(stars.size() == 1,
@@ -348,7 +365,7 @@ func _ready() -> void:
 	ground.add_to_group("destructible_ground")
 	level2.add_child(ground)
 	gun2._swing_shovel(1.0)
-	await _settle(22)
+	await _settle(12)
 	_check(dig_victim.health == 50 - WeaponScript.SHOVEL_DAMAGE,
 			"the shovel swing must damage the figure (health %s)"
 			% dig_victim.health)
@@ -367,7 +384,7 @@ func _ready() -> void:
 	gun2.get_parent().queue_free()
 	level2.queue_free()
 
-	# --- 5) #721 rework: melee strike power + wind-up --------------------
+	# --- 5) #721 rework: melee strike power ------------------------------
 	# The spear and the shovel join the charged weapons; the shotgun and
 	# the pistol stay instant press-fire.
 	_check(WeaponScript.is_charged_weapon(3)
@@ -376,16 +393,25 @@ func _ready() -> void:
 	_check(not WeaponScript.is_charged_weapon(0)
 			and not WeaponScript.is_charged_weapon(7),
 			"the shotgun and the pistol must stay instant press-fire")
-	# The wind-up window scales with the strike power.
-	gun._melee_power = 0.0
-	var w_tap: float = gun._melee_windup_time()
-	gun._melee_power = 0.5
-	var w_half: float = gun._melee_windup_time()
-	gun._melee_power = 1.0
-	var w_full: float = gun._melee_windup_time()
-	_check(w_tap > 0.0 and w_half > w_tap and w_full > w_half,
-			"the wind-up duration must grow with the power (%s, %s, %s)"
-			% [w_tap, w_half, w_full])
+	# The POWERING pull-back grows linearly with the charge fraction and
+	# only exists for the three melee weapons.
+	_check(WeaponScript.melee_charge_pullback(0, 1.0) == 0.0
+			and WeaponScript.melee_charge_pullback(5, 1.0) == 0.0
+			and WeaponScript.melee_charge_pullback(9, 1.0) == 0.0,
+			"non-melee weapons must never draw back while charging")
+	for entry in [[3, "spear", WeaponScript.SPEAR_PULLBACK],
+			[8, "bat", WeaponScript.BAT_WINDUP],
+			[10, "shovel", WeaponScript.SHOVEL_WINDUP]]:
+		var slot: int = entry[0]
+		var p_tap: float = WeaponScript.melee_charge_pullback(slot, 0.25)
+		var p_half: float = WeaponScript.melee_charge_pullback(slot, 0.5)
+		var p_full: float = WeaponScript.melee_charge_pullback(slot, 1.0)
+		_check(p_tap > 0.0 and p_half > p_tap and p_full > p_half,
+				"the %s pull-back must grow with the charge (%s, %s, %s)"
+				% [entry[1], p_tap, p_half, p_full])
+		_check(absf(p_full - (entry[2] as float)) < 0.01,
+				"the %s full pull-back must be its frozen amplitude (got %s)"
+				% [entry[1], p_full])
 	# The bat carries on the OPPOSITE side; the spear and the shovel
 	# keep the front carry (the anchor magnitude stays in the #559 band
 	# — pinned by tests/test_issue723).
@@ -410,6 +436,85 @@ func _ready() -> void:
 	_check(gun._held_sprite.position.x > 20.0,
 			"the held shovel stays in front (x %s)"
 			% gun._held_sprite.position.x)
+
+	# --- 6) #721 rework v3: the pull-back happens DURING the powering ---
+	# While F is held the held weapon DRAWS BACK along the aim (the
+	# offset follows the charge fraction); a CANCELLED charge eases it
+	# home; a committed release hands the cocked position straight to
+	# the strike sweep (_melee_start) and the sweep is pure FORWARD
+	# motion from there.
+	gun.selected_weapon = 3
+	await _settle(3)
+	var spear_rest_x: float = gun._held_sprite.position.x
+	gun._charging = true
+	gun._charge_time = 1.5
+	await _settle(3)
+	_check(absf(gun._charge_pull + WeaponScript.SPEAR_PULLBACK) < 0.01,
+			"a full hold must cock the spear back fully (pull %s)"
+			% gun._charge_pull)
+	_check(gun._held_sprite.position.x < spear_rest_x - 15.0,
+			("the held spear must DRAW BACK while F is held (x %s vs"
+					+ " rest %s)")
+			% [gun._held_sprite.position.x, spear_rest_x])
+	# The release hands the cocked position to the strike sweep.
+	gun._charging = false
+	gun._charge_time = 0.0
+	gun._thrust_spear(1.0)
+	_check(absf(gun._melee_start + WeaponScript.SPEAR_PULLBACK) < 0.01,
+			("the release must start the lunge from the cocked position"
+					+ " (start %s)")
+			% gun._melee_start)
+	_check(gun._charge_pull == 0.0,
+			"the charge pull must hand off to the strike, not stack (pull"
+			+ " %s)" % gun._charge_pull)
+	await _settle(10)
+	_check(gun._melee_thrust > 0.0 or gun._thrust_t < 0.0,
+			"the lunge must be pure forward motion from the cocked start"
+			+ " (thrust %s)" % gun._melee_thrust)
+	# A CANCELLED charge (turn end, member switch) eases home — no snap.
+	gun._charging = true
+	gun._charge_time = 1.5
+	await _settle(3)
+	_check(gun._charge_pull < -15.0,
+			"the re-charged spear must cock back again (pull %s)"
+			% gun._charge_pull)
+	gun._charging = false
+	await _settle(30)
+	_check(absf(gun._charge_pull) < 1.0,
+			"a cancelled charge must ease its pull home (pull %s)"
+			% gun._charge_pull)
+	_check(absf(gun._held_sprite.position.x - spear_rest_x) < 2.0,
+			("the spear must return to its rest hold after a cancelled"
+					+ " charge (x %s vs rest %s)")
+			% [gun._held_sprite.position.x, spear_rest_x])
+	# The bat: the same charge-side pull-back on its back carry, and its
+	# release sweep starts from the cocked position too.
+	gun.selected_weapon = 8
+	await _settle(3)
+	var bat_rest_x: float = gun._held_sprite.position.x
+	gun._charging = true
+	gun._charge_time = 0.75
+	await _settle(3)
+	_check(absf(gun._charge_pull + WeaponScript.BAT_WINDUP * 0.5) < 0.01,
+			"a half hold must cock the bat halfway (pull %s)"
+			% gun._charge_pull)
+	_check(gun._held_sprite.position.x < bat_rest_x - 10.0,
+			("the held bat must draw further back while F is held (x %s vs"
+					+ " rest %s)")
+			% [gun._held_sprite.position.x, bat_rest_x])
+	gun._charging = false
+	gun._charge_time = 0.0
+	gun._swing_bat(0.5)
+	_check(absf(gun._melee_start + WeaponScript.BAT_WINDUP * 0.5) < 0.01,
+			("the bat release must start its sweep from the cocked"
+					+ " position (start %s)")
+			% gun._melee_start)
+	await _settle(12)
+	_check(gun._melee_swing > 0.0 or gun._bat_swing_t < 0.0,
+			("the bat sweep must be pure forward motion from the cocked"
+					+ " start (swing %s)")
+			% gun._melee_swing)
+	await _settle(20)
 
 	# The spear's power scales its REACH: a half-power thrust falls
 	# short of a figure the full lunge strikes.

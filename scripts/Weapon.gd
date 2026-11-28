@@ -314,23 +314,35 @@ const SHOVEL_DIG_OFFSET := 12.0
 ## so the tunnel extends instead of dead-ending; a smaller stance
 ## jitter still keeps the one anchored ellipse.
 const SHOVEL_DIG_REANCHOR := 12.0
-## Issue #721 rework (owner 2026-11-28): MELEE STRIKE POWER + WIND-UP.
+## Issue #721 rework (owner 2026-11-28, v2): MELEE STRIKE POWER.
 ## The spear and the shovel join the charged weapons (hold F, release)
-## and every melee strike now WINDS UP before it lands: the weapon
-## pulls back behind the wielder and then lunges/swings forward. The
-## wind-up AMPLITUDE and DURATION scale with the strike power —
-## SPEAR_PULLBACK / BAT_WINDUP / SHOVEL_WINDUP are the per-weapon
-## pull-back amplitudes at FULL power, MELEE_WINDUP_MIN..+RANGE the
-## wind-up duration window from a tap to the full hold. Damage stays
-## frozen everywhere: the spear's power scales its thrust REACH, the
-## shovel's scales the dig carve, the bat keeps its knockback scaling.
+## and every melee strike scales with the charge.
+## Issue #721 rework (owner 2026-11-28, v3): the pull-back moved to the
+## CHARGE side — "spear, bat and shovel should go back in the process
+## of powering, not after it": while F is held the weapon draws BACK
+## behind the wielder by SPEAR_PULLBACK / BAT_WINDUP / SHOVEL_WINDUP at
+## the FULL hold (the amplitude grows linearly with the charge
+## fraction, see melee_charge_pullback), and the strike itself is pure
+## FORWARD motion from that cocked position (the sweep's start is the
+## live pull-back captured at the release, so the lunge never plays a
+## wind-up after the powering — an instant fire, e.g. an NPC's, sweeps
+## from the resting hold instead). Damage stays frozen everywhere: the
+## spear's power scales its thrust REACH, the shovel's scales the dig
+## carve, the bat keeps its knockback scaling.
 const SPEAR_PULLBACK := 22.0
 const BAT_WINDUP := 30.0
 const SHOVEL_WINDUP := 24.0
-const MELEE_WINDUP_MIN := 0.08
-const MELEE_WINDUP_RANGE := 0.14
+## Issue #721 rework (v3): how fast an INTERRUPTED charge's pull-back
+## eases home (a cancelled hold — turn end, member switch, disarm —
+## must not snap the weapon back; a committed release hands the offset
+## straight to the strike sweep, which never touches this speed).
+const MELEE_PULL_RETURN := 150.0
 ## Issue #721 rework: the strike sweep's out/return phase lengths (the
-## historic #257/#527/#656 shapes — fast strike, slower return).
+## historic #257/#527/#656 shapes — fast strike, slower return; with
+## v3 the pull-back happens during the charge, so the whole strike is
+## the out sweep plus its return).
+const SPEAR_LUNGE_OUT := 0.12
+const SPEAR_LUNGE_BACK := 0.5
 const BAT_SWING_OUT := 0.1
 const BAT_SWING_BACK := 0.3
 const SHOVEL_SWING_OUT := 0.1
@@ -364,9 +376,23 @@ var _thrust_t := -1.0
 var _thrust_hit: Array = []
 ## Issue #721 rework (owner 2026-11-28): the charged strike power
 ## (0..1) of the melee strike currently animating — set by the release
-## (or the NPC's default full power), read by the wind-up amplitude,
-## the spear's thrust reach and the shovel's dig carve.
+## (or the NPC's default full power), read by the spear's thrust reach
+## and the shovel's dig carve.
 var _melee_power := 1.0
+## Issue #721 rework (v3, owner 2026-11-28): the CURRENT strike sweep's
+## start offset along the aim — captured from the live charge pull-back
+## at the release (negative: the cocked position the powering drew) or 0
+## for an instant fire that never charged (the NPC), so the strike is
+## pure FORWARD motion from wherever the weapon actually is.
+var _melee_start := 0.0
+## Issue #721 rework (v3, owner 2026-11-28): the live POWERING pull-back
+## along the aim (negative) — while F is held on the spear/bat/shovel it
+## follows the charge fraction directly (the weapon goes back in the
+## process of powering, not after it); a cancelled charge eases it home
+## at MELEE_PULL_RETURN; a committed release hands it to the strike
+## sweep (_melee_start) and zeroes it. Visual state, but ticked in
+## _tick_melee so every wielder advances it even without a held visual.
+var _charge_pull := 0.0
 ## Issue #721 rework: this tick's melee offsets along the aim axis —
 ## the spear's thrust and the bat/shovel swing, computed by _tick_melee
 ## (the strike state machine) and mirrored onto the held visual below.
@@ -380,6 +406,9 @@ var _melee_shovel_swing := 0.0
 ## power: the launch speed scales from 40% (a tap) to the full
 ## BAT_KNOCKBACK_SPEED at the MAX_CHARGE_TIME hold, so the player
 ## chooses how far the victim flies (damage stays fixed).
+## Issue #721 rework (v3): the swing sweeps forward FROM THE COCKED
+## position the charge pulled back to (see _melee_start / _tick_melee)
+## — no post-release wind-up.
 var _bat_push_speed := BAT_KNOCKBACK_SPEED
 
 ## Issue #527: the baseball bat swing — a quick lunge of the held bat
@@ -398,7 +427,7 @@ var _bat_push_dir := Vector2.ZERO
 var _bat_push_left := 0.0
 var _bat_effect: Node = null
 ## Issue #721 rework: false while a running bat swing still owes its
-## corridor strike — the wind-up plays first and the hit lands at the
+## corridor strike — the sweep plays first and the hit lands at the
 ## forward sweep's peak (see the swing tick in _physics_process).
 var _bat_strike_done := true
 ## Issue #656: the shovel swing timer — the bat's quick swipe shape on
@@ -406,7 +435,7 @@ var _bat_strike_done := true
 ## _swing_shovel.
 var _shovel_swing_t := -1.0
 ## Issue #721 rework: same as the bat — false while the shovel's
-## wind-up still owes the corridor hit + dig (they land at the forward
+## sweep still owes the corridor hit + dig (they land at the forward
 ## sweep's peak, see _shovel_strike).
 var _shovel_strike_done := true
 ## Issue #656 rework: the anchored dig of the current stance — the
@@ -722,13 +751,13 @@ func _physics_process(delta: float) -> void:
 	# hit figures keep flying after the shot handed the turn over.
 	if _bat_push_left > 0.0:
 		_tick_bat_push(delta)
-	# Issue #721 rework (owner 2026-11-28): the MELEE STRIKE state
-	# machine — wind-up, sweep, strike, return — advances here, for
-	# EVERY wielder: the strike's timing is gameplay now (the hit lands
-	# at the forward sweep's peak, after the power-scaled wind-up), so
-	# it must tick even when the held VISUAL below is skipped (a
-	# stand-in shooter without the aim_dir accessor). The offsets it
-	# computes feed the held visual's positions.
+	# Issue #721 rework (owner 2026-11-28, v3): the MELEE state
+	# machine — powering pull-back, sweep, strike, return — advances
+	# here, for EVERY wielder: the strike's timing is gameplay now (the
+	# hit lands at the forward sweep's peak, straight from the cocked
+	# position the charge drew), so it must tick even when the held
+	# VISUAL below is skipped (a stand-in shooter without the aim_dir
+	# accessor). The offsets it computes feed the held visual's positions.
 	_tick_melee(delta)
 
 	var parent := get_parent() as CharacterBody2D
@@ -921,12 +950,31 @@ func _physics_process(delta: float) -> void:
 		# (see above), not the raw aim — visual only.
 		_held.rotation = _drawn_aim_angle
 		# Issue #721 rework: this tick's melee offsets — the thrust and
-		# swing math lives in _tick_melee (gameplay timing: wind-up,
-		# sweep, strike at the peak, return; see the state machine's
-		# doc there). The visual only mirrors the offsets along the aim.
+		# swing math lives in _tick_melee (gameplay timing: the powering
+		# pull-back, then the sweep, strike at the peak and the return;
+		# see the state machine's doc there). The visual only mirrors the
+		# offsets along the aim.
 		_held.position += aim * _melee_thrust
 		_held.position += aim * _melee_swing
 		_held.position += aim * _melee_shovel_swing
+		# Issue #721 rework (v3, owner 2026-11-28): the POWERING pull-back
+		# — while F is held on the spear, the bat or the shovel the
+		# weapon DRAWS BACK along the aim, the offset growing with the
+		# charge fraction (the owner: "spear, bat and shovel should go back
+		# in the process of powering, not after it"): the held weapon
+		# visibly rears as the charge builds, and the release hands the
+		# cocked position straight to the strike sweep (_melee_start, set
+		# by the fire functions — zeroed here so the two never stack). A
+		# CANCELLED charge eases the leftover pull home (MELEE_PULL_RETURN,
+		# ticked in _tick_melee). VISUAL ONLY — this offset feeds the drawn
+		# _held/_held_sprite and nothing else; no corridor, hitbox, dig or
+		# damage calculation reads it (the strike only fires on the
+		# release), and every #680-frozen number stays untouched. A charged
+		# ROCK (the armed tool) never plays it (rock_armed: the rock, not
+		# the weapon, is being powered), and every other weapon's pull is
+		# 0 (melee_charge_pullback).
+		if _charge_pull != 0.0:
+			_held.position += aim * _charge_pull
 		# Issue #680 (part 3): RECOIL — the held visual snaps back along
 		# the aim on a committed shot and eases back to the hold position
 		# over RECOIL_TIME seconds (a squared ease-out: the kick is a
@@ -1306,16 +1354,23 @@ func _fire_pistol() -> void:
 ## (same pattern as the drill). Issue #527 rework: the swing power
 ## (chosen by the hold-F charge, the rocket's issue-#114 recipe) scales
 ## the launch — a tap pushes at 40% of BAT_KNOCKBACK_SPEED, the full
-## hold at 100%. Issue #721 rework (owner 2026-11-28): the swing is a
-## WIND-UP first — the corridor hit lands at the forward sweep's peak
-## (see _bat_strike), not at the release; the bat rests on the opposite
-## side of the wielder and pulls further back for the wind-up, scaled
-## by the same power. The turn-effect gate is created here, at the
-## swing's start, so the handover waits through the whole animation.
+## hold at 100%. Issue #721 rework (owner 2026-11-28): the corridor
+## hit lands at the forward sweep's peak (see _bat_strike), not at the
+## release; the bat rests on the opposite side of the wielder. Issue
+## #721 rework (v3): the pull-back lives on the CHARGE side now — the
+## sweep starts from the cocked position F drew (see _melee_start).
+## The turn-effect gate is created here, at the swing's start, so the
+## handover waits through the whole animation.
 func _swing_bat(power := 1.0) -> void:
 	_melee_power = clampf(power, 0.0, 1.0)
+	_melee_start = _charge_pull
+	_charge_pull = 0.0
 	_bat_swing_t = 0.0
 	_bat_strike_done = false
+	# The release frame's seamless hand-off: the melee tick already ran
+	# this frame, so seed the sweep's start offset directly (the next
+	# tick recomputes it from the clock).
+	_melee_swing = _melee_start
 	_bat_push.clear()
 	_bat_push_left = 0.0
 	_bat_push_speed = BAT_KNOCKBACK_SPEED \
@@ -1332,11 +1387,11 @@ func _swing_bat(power := 1.0) -> void:
 
 
 ## Issue #721 rework: the bat strike itself — the corridor check that
-## runs the instant the forward sweep peaks (the wind-up has played out
-## first). Everything else is the historic _swing_bat body: every
-## figure the corridor reaches takes BAT_DAMAGE and is LAUNCHED
-## (issue #549); the strike direction is sampled from the LIVE aim at
-## the strike moment (the wielder may re-aim through the wind-up).
+## runs the instant the forward sweep peaks. Everything else is the
+## historic _swing_bat body: every figure the corridor reaches takes
+## BAT_DAMAGE and is LAUNCHED (issue #549); the strike direction is
+## sampled from the LIVE aim at the strike moment (the wielder may
+## re-aim through the charge and the sweep).
 func _bat_strike() -> void:
 	_bat_strike_done = true
 	var parent := get_parent() as Node2D
@@ -1470,18 +1525,22 @@ func _end_bat_push() -> void:
 ## spear, plus THE DIG: every swing carves the upright ellipse out of
 ## destructible ground in front of the wielder (see _shovel_dig).
 ## Issue #721 rework (owner 2026-11-28): charged — `power` (0..1, the
-## hold-F charge) scales the wind-up AND the dig carve; the swing winds
-## up first (see the swing tick in _physics_process) and the corridor
-## hit + dig land at the forward sweep's peak (see _shovel_strike).
+## hold-F charge) scales the dig carve; the corridor hit + dig land at
+## the forward sweep's peak (see _shovel_strike). Issue #721 rework
+## (v3): the pull-back lives on the CHARGE side now — the sweep starts
+## from the cocked position F drew (see _melee_start).
 func _swing_shovel(power := 1.0) -> void:
 	_melee_power = clampf(power, 0.0, 1.0)
+	_melee_start = _charge_pull
+	_charge_pull = 0.0
 	_shovel_swing_t = 0.0
 	_shovel_strike_done = false
+	# The release frame's seamless hand-off (see _swing_bat).
+	_melee_shovel_swing = _melee_start
 
 
 ## Issue #721 rework: the shovel strike itself — the corridor hit and
-## the dig, run the instant the forward sweep peaks (after the
-## power-scaled wind-up).
+## the dig, run the instant the forward sweep peaks.
 func _shovel_strike() -> void:
 	_shovel_strike_done = true
 	_shovel_sweep_hit()
@@ -1734,12 +1793,23 @@ func _carry_anchor() -> float:
 	return WeaponVisuals.anchor(idx) * WeaponVisuals.carry_sign(idx)
 
 
-## Issue #721 rework: the power-scaled wind-up duration of the melee
-## strike currently animating — MELEE_WINDUP_MIN on a tap,
-## +MELEE_WINDUP_RANGE at the full hold. The wind-up AMPLITUDE scales
-## with the power the same way (see the swing ticks).
-func _melee_windup_time() -> float:
-	return MELEE_WINDUP_MIN + MELEE_WINDUP_RANGE * _melee_power
+## Issue #721 rework (v3, owner 2026-11-28): the POWERING pull-back
+## AMOUNT (positive px along the aim, applied backwards) for a melee
+## weapon at a charge fraction — 0 for every other weapon, growing
+## linearly from 0 at the press to SPEAR_PULLBACK / BAT_WINDUP /
+## SHOVEL_WINDUP at the MAX_CHARGE_TIME hold: the weapon goes back IN
+## THE PROCESS OF POWERING (the owner's v3 rule), not after it. Pure
+## data for the charge tick and the #721 regression test.
+static func melee_charge_pullback(weapon: int, charge: float) -> float:
+	match weapon:
+		3:
+			return SPEAR_PULLBACK * clampf(charge, 0.0, 1.0)
+		8:
+			return BAT_WINDUP * clampf(charge, 0.0, 1.0)
+		10:
+			return SHOVEL_WINDUP * clampf(charge, 0.0, 1.0)
+		_:
+			return 0.0
 
 
 ## Issue #721 rework: the spear's thrust reach for the current strike
@@ -1759,62 +1829,77 @@ func _melee_strike_offset(corridor_range: float) -> float:
 			- _carry_anchor()
 
 
-## Issue #721 rework (owner 2026-11-28): the MELEE STRIKE state machine,
-## ticked from _physics_process BEFORE the held visual — the strike's
-## timing is gameplay now, not just animation:
-##   * SPEAR (issue #133/#257 base): a WIND-UP first — the spear pulls
-##     BACK (SPEAR_PULLBACK * power, eased out) over the power-scaled
-##     wind-up, then lunges fast out (0.12 s) to the power-scaled reach
-##     and returns slowly (0.5 s). The hitbox follows the spearhead for
-##     the whole lunge, out and back; the pull-back never hits.
+## Issue #721 rework (owner 2026-11-28, v3 — "go back in the process
+## of powering, not after it"): the MELEE state machine, ticked from
+## _physics_process BEFORE the held visual:
+##   * POWERING: while F is held the spear (3), the bat (8) and the
+##     shovel (10) draw BACK along the aim by melee_charge_pullback —
+##     the offset grows with the charge fraction, reaching the full
+##     cocked position exactly at the full hold. A CANCELLED charge
+##     (turn end, member switch, disarm) eases the pull home at
+##     MELEE_PULL_RETURN — the weapon never snaps.
+##   * SPEAR (issue #133/#257 base): on the release the spear lunges
+##     fast out (SPEAR_LUNGE_OUT) FROM THE COCKED POSITION to the
+##     power-scaled reach and returns slowly (SPEAR_LUNGE_BACK). The
+##     hitbox follows the spearhead for the whole lunge, out and back;
+##     the pull-back side of the start never hits (the tip only strikes
+##     from its resting position forward).
 ##   * BAT (issue #527 base) and SHOVEL (issue #656 base): the same
-##     wind-up (BAT_WINDUP / SHOVEL_WINDUP * power) then a fast forward
-##     sweep (0.1 s) to the historic strike position and a slow return
-##     (0.3 s). The corridor hit (and the shovel's dig) land exactly at
-##     the sweep's peak — _bat_strike / _shovel_strike — so the swing
-##     animation really happens BEFORE the strike, scaled by its power.
+##     pure forward sweep (BAT_/SHOVEL_SWING_OUT) from the cocked
+##     position to the historic strike position and the slow return.
+##     The corridor hit (and the shovel's dig) land exactly at the
+##     sweep's peak — _bat_strike / _shovel_strike. An instant fire
+##     that never charged (the NPC's full-power shot) sweeps from the
+##     resting hold instead — no wind-up phase exists anymore.
 ## Runs for every wielder (the visual block below may be skipped for
 ## stand-in shooters); the offsets are exposed for the held visual.
 func _tick_melee(delta: float) -> void:
 	_melee_thrust = 0.0
 	_melee_swing = 0.0
 	_melee_shovel_swing = 0.0
+	# Issue #721 rework (v3): the POWERING pull-back — while F is held
+	# on a melee weapon the offset follows the charge fraction directly
+	# (linear, like the #722 rev ramp); with no charge the leftover pull
+	# of a cancelled hold eases home. A committed release captured the
+	# value into _melee_start and zeroed it, so this branch idles then.
+	if _charging and not _rock_armed() \
+				and melee_charge_pullback(selected_weapon, 1.0) > 0.0:
+		_charge_pull = -melee_charge_pullback(selected_weapon,
+				clampf(_charge_time / MAX_CHARGE_TIME, 0.0, 1.0))
+	else:
+		_charge_pull = move_toward(_charge_pull, 0.0,
+				MELEE_PULL_RETURN * delta)
 	if _thrust_t >= 0.0:
 		_thrust_t += delta
-		var windup := _melee_windup_time()
-		var pull := SPEAR_PULLBACK * _melee_power
+		var start := _melee_start
 		var reach := _spear_reach()
-		if _thrust_t <= windup:
-			_melee_thrust = -pull * ease(_thrust_t / windup, 0.6)
-		elif _thrust_t <= windup + 0.12:
-			_melee_thrust = lerpf(-pull, reach, (_thrust_t - windup) / 0.12)
-		elif _thrust_t <= windup + 0.62:
-			_melee_thrust = reach * (1.0 - (_thrust_t - windup - 0.12) / 0.5)
+		if _thrust_t <= SPEAR_LUNGE_OUT:
+			_melee_thrust = lerpf(start, reach, _thrust_t / SPEAR_LUNGE_OUT)
+		elif _thrust_t <= SPEAR_LUNGE_OUT + SPEAR_LUNGE_BACK:
+			_melee_thrust = reach * (1.0 - (_thrust_t - SPEAR_LUNGE_OUT)
+					/ SPEAR_LUNGE_BACK)
 		else:
 			_thrust_t = -1.0
 		# Issue #257: the hitbox follows the spearhead for the ENTIRE
 		# lunge (out and pull back) — everything between the wielder and
-		# the current tip position is damaged as it is reached. #721
-		# rework: the wind-up's negative tip is skipped — the strike is
-		# the lunge, not the pull-back.
-		if _thrust_t >= 0.0 and _thrust_t > windup:
+		# the current tip position is damaged as it is reached. #721 v3:
+		# the cocked start (a negative offset, the tip pulled behind its
+		# rest) never hits — the strike is the lunge from the resting tip
+		# forward, exactly the pull-back rule of the pre-v3 wind-up skip.
+		if _thrust_t >= 0.0 and _melee_thrust >= 0.0:
 			_spear_sweep_hit(SPEAR_TIP_BASE + _melee_thrust
 					+ HELD_STYLES[3]["size"].x / 2.0)
 	if _bat_swing_t >= 0.0:
 		_bat_swing_t += delta
-		var windup := _melee_windup_time()
-		var cocked := -BAT_WINDUP * _melee_power
+		var start := _melee_start
 		var peak := _melee_strike_offset(BAT_RANGE)
-		if _bat_swing_t > windup + BAT_SWING_OUT and not _bat_strike_done:
+		if _bat_swing_t > BAT_SWING_OUT and not _bat_strike_done:
 			_bat_strike()
-		if _bat_swing_t <= windup:
-			_melee_swing = cocked * ease(_bat_swing_t / windup, 0.6)
-		elif _bat_swing_t <= windup + BAT_SWING_OUT:
-			_melee_swing = lerpf(cocked, peak,
-					(_bat_swing_t - windup) / BAT_SWING_OUT)
-		elif _bat_swing_t <= windup + BAT_SWING_OUT + BAT_SWING_BACK:
-			_melee_swing = peak * (1.0 - (_bat_swing_t - windup
-					- BAT_SWING_OUT) / BAT_SWING_BACK)
+		if _bat_swing_t <= BAT_SWING_OUT:
+			_melee_swing = lerpf(start, peak, _bat_swing_t / BAT_SWING_OUT)
+		elif _bat_swing_t <= BAT_SWING_OUT + BAT_SWING_BACK:
+			_melee_swing = peak * (1.0 - (_bat_swing_t - BAT_SWING_OUT)
+					/ BAT_SWING_BACK)
 		else:
 			_bat_swing_t = -1.0
 			# A whiffed swing releases its turn-effect gate once the
@@ -1824,20 +1909,17 @@ func _tick_melee(delta: float) -> void:
 				_end_bat_push()
 	if _shovel_swing_t >= 0.0:
 		_shovel_swing_t += delta
-		var windup := _melee_windup_time()
-		var cocked := -SHOVEL_WINDUP * _melee_power
+		var start := _melee_start
 		var peak := _melee_strike_offset(SHOVEL_RANGE)
-		if _shovel_swing_t > windup + SHOVEL_SWING_OUT \
+		if _shovel_swing_t > SHOVEL_SWING_OUT \
 				and not _shovel_strike_done:
 			_shovel_strike()
-		if _shovel_swing_t <= windup:
-			_melee_shovel_swing = cocked * ease(_shovel_swing_t / windup, 0.6)
-		elif _shovel_swing_t <= windup + SHOVEL_SWING_OUT:
-			_melee_shovel_swing = lerpf(cocked, peak,
-					(_shovel_swing_t - windup) / SHOVEL_SWING_OUT)
-		elif _shovel_swing_t <= windup + SHOVEL_SWING_OUT + SHOVEL_SWING_BACK:
-			_melee_shovel_swing = peak * (1.0 - (_shovel_swing_t - windup
-					- SHOVEL_SWING_OUT) / SHOVEL_SWING_BACK)
+		if _shovel_swing_t <= SHOVEL_SWING_OUT:
+			_melee_shovel_swing = lerpf(start, peak,
+					_shovel_swing_t / SHOVEL_SWING_OUT)
+		elif _shovel_swing_t <= SHOVEL_SWING_OUT + SHOVEL_SWING_BACK:
+			_melee_shovel_swing = peak * (1.0 - (_shovel_swing_t
+						- SHOVEL_SWING_OUT) / SHOVEL_SWING_BACK)
 		else:
 			_shovel_swing_t = -1.0
 
@@ -1848,12 +1930,17 @@ func _thrust_spear(power := 1.0) -> void:
 	# through on its way out AND back (see _spear_sweep_hit, ticked from
 	# _physics_process while the thrust animates). Issue #721 rework
 	# (owner 2026-11-28): the spear is CHARGED — `power` (0..1, the
-	# hold-F charge) scales the wind-up, the pull-back and the lunge
-	# reach; the spear goes BACK before the strike and the animation
-	# depends on that power.
+	# hold-F charge) scales the lunge reach. Issue #721 rework (v3):
+	# the pull-back lives on the CHARGE side now — the lunge starts from
+	# the cocked position F drew (see _melee_start), and the release
+	# frame seeds that offset directly for a seamless hand-off
+	# (see _swing_bat).
 	_melee_power = clampf(power, 0.0, 1.0)
+	_melee_start = _charge_pull
+	_charge_pull = 0.0
 	_thrust_hit.clear()
 	_thrust_t = 0.0
+	_melee_thrust = _melee_start
 
 
 ## Issue #257: continuous spear hitbox — called every physics frame while
