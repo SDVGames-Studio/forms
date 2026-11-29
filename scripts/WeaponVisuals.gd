@@ -27,10 +27,12 @@ extends RefCounted
 ##   texture   — renders the style as a centered Sprite2D instead of
 ##               the rectangle, scaled to `size`
 ##   anchor    — per-weapon anchor along the aim (default DEFAULT_ANCHOR)
-##   carry_sign — +1 (default) holds the visual in FRONT of the wielder
-##               along the aim; -1 flips it to the OPPOSITE side (the
-##               #721 rework's baseball bat back carry: the bat rests
-##               behind the body and swings THROUGH to the strike)
+##   rest_flip — true turns the visual OVER at rest: the sprite is
+##               mirrored along the aim axis so the grip end points
+##               OUTWARD and the business end back at the wielder (the
+##               #721 v4 rework's baseball bat carry — the bat rests on
+##               the near side, barrel back; the strike sweep turns it
+##               over so the barrel leads the hit)
 ##   lift_keep — per-weapon lift damping for textured styles
 ##               (default DEFAULT_LIFT_KEEP)
 ##   drop      — per-weapon fixed drop along the stance-gravity axis
@@ -215,15 +217,19 @@ const STYLES: Array = [
 	 # MELEE: the swing lunge is the animation, no recoil; the swing
 	 # corridor is the fixed BAT_RANGE constant, so the size change
 	 # (30x8 -> 32x10) is visual only. Issue #721 rework (owner
-	 # 2026-11-28): BACK CARRY — the bat rests on the OPPOSITE side of
-	 # the wielder (carry_sign -1 on the shared #559 anchor band) and
-	 # the wind-up pulls it further back before the forward sweep.
-	 # The strike sweep's peak is measured from this flipped anchor so
-	 # the corridor reach itself is unchanged.
+	 # 2026-11-28): the charge-side pull-back (BAT_WINDUP) draws the
+	 # bat back in the process of powering. Issue #721 rework v4
+	 # (owner 2026-11-29, "turn over the bat in the idle state. The
+	 # bat should stay on the this side of the character"): the BACK
+	 # CARRY is GONE — the bat rests on the NEAR side of the wielder
+	 # (the shared #559 anchor band, like every other weapon) but is
+	 # TURNED OVER at rest (rest_flip): the barrel points BACK at the
+	 # wielder, the taped grip outward along the aim. The strike sweep
+	 # turns it forward so the barrel leads the hit (Weapon._bat_turn).
 		"size": Vector2(32, 10), "color": Color(0.85, 0.6, 0.3, 1),
 		"texture": BASEBALL_BAT_TEX,
 		"anchor": 30.0, "lift_keep": 0.3, "drop": 8.0, "recoil": 0.0,
-		"carry_sign": -1.0,
+		"rest_flip": true,
 		"flash": {
 			"inner": Color(1.0, 0.55, 0.15, 1),
 			"core": Color(1.0, 0.9, 0.7, 1),
@@ -282,14 +288,15 @@ static func anchor(idx: int) -> float:
 	return s.get("anchor", DEFAULT_ANCHOR) as float
 
 
-## Issue #721 rework (owner 2026-11-28): the carry SIDE along the aim
-## axis — +1 (default) holds the visual in front of the wielder, -1
-## flips it to the opposite side (the baseball bat's back carry: it
-## rests behind the body and swings through to the strike). The
-## magnitude stays the shared #559 anchor band; only the side flips.
-static func carry_sign(idx: int) -> float:
+## Issue #721 rework v4 (owner 2026-11-29): true while the entry's
+## visual is TURNED OVER at rest — mirrored along the aim axis, the
+## grip end pointing outward and the business end back at the wielder
+## (the baseball bat's carry: it rests on the near side, barrel back,
+## and the strike sweep turns it over into the hit; see Weapon's
+## _bat_turn for the animation side).
+static func rest_flip(idx: int) -> bool:
 	var s := style(idx)
-	return s.get("carry_sign", 1.0) as float
+	return s.get("rest_flip", false)
 
 
 ## Per-weapon lift damping for textured styles (entry override or the

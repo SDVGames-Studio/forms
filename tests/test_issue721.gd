@@ -30,9 +30,7 @@ extends Node
 ##     the spear's power scales its thrust REACH (a half-power thrust
 ##     falls short); the shovel's power scales the dig carve (a stronger
 ##     swing re-carves the same bore deeper, a weaker one is the historic
-##     no-op); the bat rests on the OPPOSITE side of the wielder (back
-##     carry, carry_sign -1) while the spear and the shovel keep the
-##     front carry.
+##     no-op); the spear and the shovel keep the front carry.
 ##  6. #721 REWORK v3 (owner 2026-11-28, "spear, bat and shovel should
 ##     go back in the process of powering, not after it"): while F is
 ##     held the three melee weapons DRAW BACK along the aim, the offset
@@ -43,6 +41,14 @@ extends Node
 ##     CANCELLED charge eases its pull home instead of snapping; there
 ##     is no post-release wind-up phase anymore (the bat's corridor hit
 ##     lands at the sweep's peak, 0.1 s in — not behind a wind-up).
+##  7. #721 REWORK v4 (owner 2026-11-29, "turn over the bat in the
+##     idle state. The bat should stay on the this side of the
+##     character"): the back carry is GONE — the bat RESTS ON THE NEAR
+##     SIDE like every other weapon, but TURNED OVER at rest (the
+##     registry rest_flip: the sprite mirrored along the aim axis,
+##     barrel back at the wielder, taped grip outward — scale.x < 0);
+##     the out-sweep of the swing turns it forward so the barrel leads
+##     the hit (BAT_TURN_TIME), and it turns back over on the return.
 ##
 ## Run headless: godot --headless res://tests/test_issue721.tscn
 ## Exit code 0 = pass.
@@ -244,9 +250,16 @@ func _ready() -> void:
 			% gun._held_style_index())
 	_check(gun._held_sprite.texture == WeaponVisualsScript.BASEBALL_BAT_TEX,
 			"the held bat must draw the baseball bat sprite")
-	_check(gun._held_sprite.scale.distance_to(Vector2(0.25, 0.25)) < 0.01,
+	# v4: the resting bat is MIRRORED (the turn-over, scale.x < 0),
+	# so the drawn SIZE is checked by magnitude — it is still the
+	# registry's quarter scale.
+	_check(absf(absf(gun._held_sprite.scale.x) - 0.25) < 0.01
+			and absf(gun._held_sprite.scale.y - 0.25) < 0.01,
 			"the held bat sprite must draw at the registry size (got %s)"
 			% gun._held_sprite.scale)
+	_check(gun._held_sprite.scale.x < 0.0,
+			"the resting bat must be TURNED OVER (scale.x %s)"
+			% gun._held_sprite.scale.x)
 	_check(not gun._held.visible,
 			"the plain ColorRect path must be off for the bat")
 	gun.selected_weapon = 10
@@ -412,20 +425,24 @@ func _ready() -> void:
 		_check(absf(p_full - (entry[2] as float)) < 0.01,
 				"the %s full pull-back must be its frozen amplitude (got %s)"
 				% [entry[1], p_full])
-	# The bat carries on the OPPOSITE side; the spear and the shovel
-	# keep the front carry (the anchor magnitude stays in the #559 band
-	# — pinned by tests/test_issue723).
-	_check(WeaponVisualsScript.carry_sign(9) == -1.0,
-			"the bat must be a back-carry style (got %s)"
-			% WeaponVisualsScript.carry_sign(9))
-	_check(WeaponVisualsScript.carry_sign(3) == 1.0
-			and WeaponVisualsScript.carry_sign(11) == 1.0,
-			"the spear and the shovel must keep the front carry")
+	# The bat RESTS ON THE NEAR SIDE since the v4 rework (owner
+	# 2026-11-29), TURNED OVER — mirrored along the aim axis
+	# (rest_flip), the barrel back at the wielder and the grip outward —
+	# exactly like the owner's reference screenshot. The spear and the
+	# shovel keep their head-forward front carry.
+	_check(WeaponVisualsScript.rest_flip(9),
+			"the bat must be a turned-over rest style (rest_flip)")
+	_check(not WeaponVisualsScript.rest_flip(3)
+			and not WeaponVisualsScript.rest_flip(11),
+			"the spear and the shovel must keep the head-forward rest")
 	gun.selected_weapon = 8
-	await _settle(3)
-	_check(gun._held_sprite.position.x < -20.0,
-			"the held bat must REST BEHIND the wielder (x %s)"
+	await _settle(2)
+	_check(gun._held_sprite.position.x > 20.0,
+			"the held bat must REST IN FRONT of the wielder (x %s)"
 			% gun._held_sprite.position.x)
+	_check(gun._held_sprite.scale.x < 0.0,
+			"the resting bat must be TURNED OVER (scale.x %s)"
+			% gun._held_sprite.scale.x)
 	gun.selected_weapon = 3
 	await _settle(3)
 	_check(gun._held_sprite.position.x > 20.0,
@@ -487,8 +504,9 @@ func _ready() -> void:
 			("the spear must return to its rest hold after a cancelled"
 					+ " charge (x %s vs rest %s)")
 			% [gun._held_sprite.position.x, spear_rest_x])
-	# The bat: the same charge-side pull-back on its back carry, and its
-	# release sweep starts from the cocked position too.
+	# The bat: the same charge-side pull-back on its front carry (v4:
+	# it stays TURNED OVER while powering), and its release sweep
+	# starts from the cocked position too.
 	gun.selected_weapon = 8
 	await _settle(3)
 	var bat_rest_x: float = gun._held_sprite.position.x
@@ -509,12 +527,24 @@ func _ready() -> void:
 			("the bat release must start its sweep from the cocked"
 					+ " position (start %s)")
 			% gun._melee_start)
-	await _settle(12)
+	# v4: the out-sweep turns the bat FORWARD — the barrel leads
+	# the hit — completing just before the strike lands.
+	await _settle(5)
+	_check(gun._bat_turn > 0.5,
+			"the out-sweep must turn the bat forward (turn %s)"
+			% gun._bat_turn)
+	await _settle(10)
 	_check(gun._melee_swing > 0.0 or gun._bat_swing_t < 0.0,
 			("the bat sweep must be pure forward motion from the cocked"
 					+ " start (swing %s)")
 			% gun._melee_swing)
-	await _settle(20)
+	await _settle(30)
+	_check(gun._bat_turn < -0.9,
+			"the bat must turn back OVER after the swing (turn %s)"
+			% gun._bat_turn)
+	_check(gun._held_sprite.scale.x < 0.0,
+			"the settled bat must be mirrored again (scale.x %s)"
+			% gun._held_sprite.scale.x)
 
 	# The spear's power scales its REACH: a half-power thrust falls
 	# short of a figure the full lunge strikes.

@@ -47,11 +47,13 @@ extends Node2D
 ##                    direction with a guaranteed lift, after which the
 ##                    level's gravity bends the flight into an arc until
 ##                    the victim lands. #721 rework (owner 2026-11-28):
-##                    the bat RESTS ON THE OPPOSITE SIDE of the wielder
-##                    (back carry) and the swing is a WIND-UP FIRST —
-##                    the bat pulls back behind the body (amplitude and
-##                    duration scale with the strike power) and only the
-##                    forward sweep's peak lands the hit
+##                    the bat draws back IN THE PROCESS OF POWERING
+##                    (BAT_WINDUP with the charge) and the forward
+##                    sweep's peak lands the hit. #721 rework v4 (owner
+##                    2026-11-29): at REST the bat stays on the NEAR
+##                    side, TURNED OVER — barrel back at the wielder,
+##                    taped grip outward — and the swing turns it over
+##                    so the barrel leads the strike
 ## 10 Circular saw (key C) — issue #570: thrown like a mine (hold F to
 ##                    charge the lob). On landing the blade SPINS for a
 ##                    few seconds, SUCKING IN every nearby figure (a
@@ -345,6 +347,12 @@ const SPEAR_LUNGE_OUT := 0.12
 const SPEAR_LUNGE_BACK := 0.5
 const BAT_SWING_OUT := 0.1
 const BAT_SWING_BACK := 0.3
+## Issue #721 rework v4 (owner 2026-11-29): how long the bat's rest
+## TURN-OVER takes — the release turn completes just before the strike
+## lands (BAT_SWING_OUT 0.1 s in) and the settle turn back home plays
+## well inside the 0.3 s return sweep. The bat eases through an
+## edge-on frame (scale.x through 0) instead of snapping around.
+const BAT_TURN_TIME := 0.08
 const SHOVEL_SWING_OUT := 0.1
 const SHOVEL_SWING_BACK := 0.3
 
@@ -393,6 +401,15 @@ var _melee_start := 0.0
 ## sweep (_melee_start) and zeroes it. Visual state, but ticked in
 ## _tick_melee so every wielder advances it even without a held visual.
 var _charge_pull := 0.0
+## Issue #721 rework v4 (owner 2026-11-29, "turn over the bat in the
+## idle state"): the bat's TURN-OVER multiplier — -1.0 at rest (the
+## sprite mirrored along the aim axis: the barrel points BACK at the
+## wielder, the taped grip outward) and +1.0 while the strike sweep
+## runs (the barrel leads the hit). Ticked in _tick_melee toward its
+## target over BAT_TURN_TIME so the bat visibly TURNS in the wielder's
+## hands. VISUAL ONLY — it scales _held_sprite.scale.x and nothing
+## else; no corridor, hitbox or damage calculation reads it.
+var _bat_turn := -1.0
 ## Issue #721 rework: this tick's melee offsets along the aim axis —
 ## the spear's thrust and the bat/shovel swing, computed by _tick_melee
 ## (the strike state machine) and mirrored onto the held visual below.
@@ -540,6 +557,10 @@ var _held_style := -1
 ## configured per style in _update_held, positioned and rotated by the
 ## aim in _physics_process just like the rectangle above.
 var _held_sprite: Sprite2D
+## Issue #721 rework v4: the sprite's authored scale (draw size /
+## texture size, set in _update_held) — the base the bat's rest
+## turn-over multiplier is applied to, so mirroring never drifts.
+var _sprite_base_scale := Vector2.ONE
 ## Issue #680 (part 3): recoil animation clock — < 0 idle, else seconds
 ## since the committed shot that kicked the held visual back along the
 ## aim (ticked with the held-weapon visual in _physics_process). The
@@ -938,10 +959,11 @@ func _physics_process(delta: float) -> void:
 			delta / IDLE_FADE_TIME)
 		var style: Dictionary = HELD_STYLES[_held_style_index()]
 		# Issue #680 (part 2): per-weapon anchor from the registry (plain
-		# styles resolve to the historic #559 default). Issue #721 rework:
-		# a back-carry style (the bat) flips the anchor to the OPPOSITE
-		# side of the aim — the weapon rests BEHIND the wielder.
-		var style_anchor := _carry_anchor()
+		# styles resolve to the historic #559 default). Every weapon —
+		# the bat included since the v4 rework — rests on the NEAR side
+		# of the aim; the bat's carry reads through its rest turn-over
+		# below, not through the anchor side.
+		var style_anchor := WeaponVisuals.anchor(_held_style_index())
 		_held.position = aim * style_anchor - style["size"] / 2.0
 		# Issue #133: the spear (and every held weapon) rotates to the aim
 		# axis instead of staying parallel to the ground.
@@ -1054,6 +1076,18 @@ func _physics_process(delta: float) -> void:
 			_held_sprite.position = sprite_pos
 			_held_sprite.rotation = _held.rotation
 			_held_sprite.flip_v = absf(_held.rotation) > PI / 2.0
+			# Issue #721 rework v4 (owner 2026-11-29, "turn over the bat in
+			# the idle state. The bat should stay on the this side of the
+			# character"): the bat at rest is TURNED OVER — mirrored along
+			# the aim axis, the barrel pointing BACK at the wielder and
+			# the taped grip outward (the registry's rest_flip). The strike
+			# sweep turns it forward (_bat_turn, ticked in _tick_melee) so
+			# the barrel leads the hit; the turn eases linearly through an
+			# edge-on frame instead of snapping. VISUAL ONLY — the mirrored
+			# scale feeds the drawn sprite and nothing else; the swing
+			# offsets, corridor and hit math never read it.
+			if WeaponVisuals.rest_flip(_held_style):
+				_held_sprite.scale.x = _sprite_base_scale.x * _bat_turn
 		# Issue #716 (part 3a — idle breathing): the settled bob — a slow
 		# pure sine along the wielder's STANCE-GRAVITY axis (the body's up),
 		# so the weapon gently rises and settles with the holder in every
@@ -1126,6 +1160,7 @@ func _update_held() -> void:
 		_held_sprite.texture = tex
 		_held_sprite.scale = size / Vector2(
 				tex.get_width(), tex.get_height())
+		_sprite_base_scale = _held_sprite.scale
 		_held_sprite.position = Vector2(
 				_facing * WeaponVisuals.anchor(_held_style),
 				WeaponVisuals.drop(_held_style))
@@ -1356,7 +1391,8 @@ func _fire_pistol() -> void:
 ## the launch — a tap pushes at 40% of BAT_KNOCKBACK_SPEED, the full
 ## hold at 100%. Issue #721 rework (owner 2026-11-28): the corridor
 ## hit lands at the forward sweep's peak (see _bat_strike), not at the
-## release; the bat rests on the opposite side of the wielder. Issue
+## release. Issue #721 rework v4 (owner 2026-11-29): the bat rests
+## on the NEAR side, turned over, and the sweep turns it forward. Issue
 ## #721 rework (v3): the pull-back lives on the CHARGE side now — the
 ## sweep starts from the cocked position F drew (see _melee_start).
 ## The turn-effect gate is created here, at the swing's start, so the
@@ -1784,15 +1820,6 @@ func _spawn_body(kind: int, velocity: Vector2, damage: int, lifetime: float,
 	return body
 
 
-## Issue #721 rework (owner 2026-11-28): the SIGNED hold anchor — the
-## registry magnitude, flipped to the opposite side of the aim for a
-## back-carry style (the baseball bat rests BEHIND the wielder; see
-## WeaponVisuals.carry_sign).
-func _carry_anchor() -> float:
-	var idx := _held_style_index()
-	return WeaponVisuals.anchor(idx) * WeaponVisuals.carry_sign(idx)
-
-
 ## Issue #721 rework (v3, owner 2026-11-28): the POWERING pull-back
 ## AMOUNT (positive px along the aim, applied backwards) for a melee
 ## weapon at a charge fraction — 0 for every other weapon, growing
@@ -1819,14 +1846,14 @@ func _spear_reach() -> float:
 	return SPEAR_RANGE * lerpf(MIN_SHOT_POWER, 1.0, _melee_power)
 
 
-## Issue #721 rework: the bat/shovel strike sweep's peak OFFSET along
-## the aim, measured from the CURRENT (signed) carry anchor so the
-## strike centre lands exactly at the historic position (the default
-## anchor + half the corridor reach) wherever the weapon rests.
+## Issue #721 rework v4 (owner 2026-11-29): the bat/shovel strike
+## sweep's peak OFFSET along the aim from the carry anchor, so the
+## strike centre lands exactly at the historic position (the anchor +
+## half the corridor reach). With the back carry gone every melee
+## weapon rests at its plain registry anchor, so this is half the
+## corridor — kept as a named contract for the sweep ticks.
 func _melee_strike_offset(corridor_range: float) -> float:
-	var idx := _held_style_index()
-	return WeaponVisuals.anchor(idx) + corridor_range * 0.5 \
-			- _carry_anchor()
+	return corridor_range * 0.5
 
 
 ## Issue #721 rework (owner 2026-11-28, v3 — "go back in the process
@@ -1851,6 +1878,9 @@ func _melee_strike_offset(corridor_range: float) -> float:
 ##     sweep's peak — _bat_strike / _shovel_strike. An instant fire
 ##     that never charged (the NPC's full-power shot) sweeps from the
 ##     resting hold instead — no wind-up phase exists anymore.
+##     v4 (owner 2026-11-29): the BAT additionally TURNS OVER — it
+##     rests mirrored (barrel back, grip outward) and the out-sweep
+##     turns it forward (_bat_turn below).
 ## Runs for every wielder (the visual block below may be skipped for
 ## stand-in shooters); the offsets are exposed for the held visual.
 func _tick_melee(delta: float) -> void:
@@ -1869,6 +1899,21 @@ func _tick_melee(delta: float) -> void:
 	else:
 		_charge_pull = move_toward(_charge_pull, 0.0,
 				MELEE_PULL_RETURN * delta)
+	# Issue #721 rework v4 (owner 2026-11-29): the bat's rest TURN-OVER —
+	# the barrel leads only while the out-sweep runs (the strike lands
+	# at its peak); at rest, while powering and through the return the
+	# bat stays TURNED OVER on the near side (barrel back at the
+	# wielder, grip outward). The multiplier eases linearly over
+	# BAT_TURN_TIME, so the release visibly turns the bat over into the
+	# swing and the settle turns it back home. VISUAL ONLY — the
+	# multiplier feeds _held_sprite.scale.x and nothing else.
+	var turn_target := -1.0
+	if _bat_swing_t >= 0.0 and _bat_swing_t <= BAT_SWING_OUT:
+		turn_target = 1.0
+	# The multiplier spans 2.0 (-1..+1), so the step covers the full
+	# span in exactly BAT_TURN_TIME seconds.
+	_bat_turn = move_toward(_bat_turn, turn_target,
+				2.0 * delta / BAT_TURN_TIME)
 	if _thrust_t >= 0.0:
 		_thrust_t += delta
 		var start := _melee_start
