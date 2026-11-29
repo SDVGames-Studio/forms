@@ -74,6 +74,12 @@ var _corner := 0.0
 
 
 func _ready() -> void:
+	# Issue #598 rework: ground renders BELOW the gameplay plane —
+	# no ground can ever cover a figure, its name, weapon or HP
+	# (see CharacterStats.GROUND_Z). Absolute, so every ground node
+	# sits on exactly the same plane whatever its nesting.
+	z_index = Stats.GROUND_Z
+	z_as_relative = false
 	collision_layer = 1
 	add_to_group("indestructible_ground")
 	add_to_group("gravity_source")
