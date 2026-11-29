@@ -57,6 +57,15 @@ const BAR_HEIGHT := 8.0
 ## Single-sourced here so SpeechBubble, Player and Npc can never drift.
 const LINE_Z := 100
 const HP_Z := 90
+## Issue #598 rework (owner 2026-11-29): EVERY ground — destructible
+## chunks and their carved pieces, indestructible masses, with or
+## without a picture — renders BELOW the gameplay plane (z 0), so a
+## figure's body, name, weapon and HP stay in front of any ground
+## whatever the tree order: carved chunks spawn AFTER the figures and
+## used to draw over them at the shared z 0. Figures, projectiles and
+## items keep z 0 (and their tree-order stacking); only the projectile
+## trails (-1) sit lower still.
+const GROUND_Z := -50
 
 ## Issue #270: the figure's footprint — the square shape visual and the
 ## capsule are 64 px wide/tall, so ONE character width is 64 px. The level

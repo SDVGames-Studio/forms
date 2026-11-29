@@ -46,6 +46,8 @@ const RING_SECTORS := 24
 const MIN_ARC_SPAN := 0.005
 const MIN_BAND := 4.0
 
+const Stats := preload("res://scripts/CharacterStats.gd")
+
 @export var rect_size := Vector2(200, 60)
 
 ## Issue #376: convex polygon mode — the chunk is this authored polygon
@@ -83,6 +85,15 @@ var picture_span := Vector2.ZERO
 
 
 func _ready() -> void:
+	# Issue #598 rework: ground renders BELOW the gameplay plane —
+	# carved chunks spawn after the figures and, at a shared z, drew
+	# over them; at GROUND_Z no ground can ever cover a figure, its
+	# name, weapon or HP (see CharacterStats.GROUND_Z). The z is
+	# ABSOLUTE so the ring container's sector children (nested one
+	# level deeper) sit on exactly the same plane as every other
+	# ground, carved pieces included.
+	z_index = Stats.GROUND_Z
+	z_as_relative = false
 	collision_layer = 1
 	if ring_outer > 0.0 and arc_span <= 0.0:
 		# Whole-ring authoring node: build the sector chunks as children and
