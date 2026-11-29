@@ -8,9 +8,15 @@ extends CanvasLayer
 ##
 ## Issue #64 refactor: the panel sits in the BOTTOM-RIGHT corner, the
 ## weapons are laid out as a 2-column TABLE of icon slots (no title, no
-## text names — simple geometrical shape icons), and weapons are chosen
+## text names), and weapons are chosen
 ## with digit keys or a left mouse click on a slot. Slots ignore
 ## keyboard focus so arrow keys never touch the inventory.
+
+## Issue #750: every WEAPON slot draws the weapon's real PICTURE —
+## the cartoon sprite from the WeaponVisuals registry, the same art
+## the character holds in hands — aspect-fitted into the slot (the
+## old placeholder shapes stay only as a fallback). The TOOL slots
+## keep their geometrical icons.
 
 ## Issue #129: on touchscreen devices the inventory becomes the CENTERED
 ## version: the panel is anchored to the center of the screen and the
@@ -128,10 +134,12 @@ const TOOL_ICONS: Array = [
 	{"shape": "bubble", "radius": 10.0, "color": Color(0.98, 0.88, 0.55, 1)},
 ]
 
-## Issue #64: icon shapes per weapon, mirroring the held-weapon visuals
-## in Weapon.gd (shotgun: wide yellow bar, rocket: orange bar, grenade:
-## green circle, spear: long thin bar; issue #246: mine = dark circle;
-## issue #307: jackhammer = steel drill bar).
+## Issue #64: FALLBACK icon shapes per weapon, mirroring the held-weapon
+## visuals in Weapon.gd (shotgun: wide yellow bar, rocket: orange bar,
+## grenade: green circle, spear: long thin bar; issue #246: mine = dark
+## circle; issue #307: jackhammer = steel drill bar). Issue #750: used
+## only while a WeaponVisuals style has no texture yet — every current
+## weapon has one, so the slots show the real pictures.
 const ICONS: Array = [
 	{"shape": "rect", "size": Vector2(26, 6), "color": Color(0.95, 0.85, 0.3, 1)},
 	{"shape": "rect", "size": Vector2(30, 8), "color": Color(0.9, 0.35, 0.15, 1)},
@@ -152,6 +160,9 @@ const ICONS: Array = [
 ## the live constants and can never drift stale after a balance tweak.
 const WeaponFire := preload("res://scripts/Weapon.gd")
 const ToolState := preload("res://scripts/ToolInventory.gd")
+## Issue #750: the weapon PICTURES come from the visual registry — the
+## sprites the characters hold in hands (see Weapon.gd's alias).
+const Visuals := preload("res://scripts/WeaponVisuals.gd")
 ## Issue #570: the saw's grind rate lives with the saw's spin behaviour
 ## in ProjectileBody (next to the mine's constants), so the hint reads
 ## it straight from there.
@@ -208,7 +219,9 @@ func _ready() -> void:
 		# Issue #64: arrow keys must never reach the inventory.
 		slot.focus_mode = Control.FOCUS_NONE
 		slot.pressed.connect(set_selected.bind(i))
-		slot.add_child(_make_icon(ICONS[i]))
+		# Issue #750: the weapon's real PICTURE (the held sprite from the
+		# WeaponVisuals registry) instead of the placeholder shape.
+		slot.add_child(_make_icon(_weapon_icon(i)))
 		slot.add_child(_make_count_label())
 		# Issue #271: hover hint — name + damage (engine tooltip).
 		slot.tooltip_text = _weapon_hint(i)
@@ -243,6 +256,9 @@ func _ready() -> void:
 
 ## Issue #64: a simple geometrical shape drawn instead of a text name.
 ## Issue #129: bigger, centered layout for the mobile version.
+## Issue #750: weapon PICTURE icons fit the bigger slot by themselves
+## (the fit is relative to the slot size) — only the geometric shapes
+## take the explicit 2x grow.
 func _apply_mobile_layout() -> void:
 	if _mobile_layout_applied:
 		return
@@ -260,8 +276,10 @@ func _apply_mobile_layout() -> void:
 	for i in _slots.size():
 		_slots[i].custom_minimum_size = Vector2(120, 88)
 		var icon: ShapeIcon = _slots[i].get_child(0)
-		icon.icon_scale = 2.0
-		icon.queue_redraw()
+		# Issue #750: the picture self-fits the doubled slot.
+		if not icon.icon.has("texture"):
+			icon.icon_scale = 2.0
+			icon.queue_redraw()
 		# Issue #305: the use counters grow with the slots.
 		_slot_counts[i].add_theme_font_size_override("font_size", 26)
 		_slot_counts[i].offset_left = -46.0
@@ -285,6 +303,28 @@ func _on_tool_slot_pressed(tool: int) -> void:
 	refresh_tools()
 
 
+## Issue #750: the icon dict of one WEAPON slot — the weapon's real
+## picture from the WeaponVisuals registry (the sprite the character
+## holds in hands), falling back to the old geometric shape while a
+## style has no texture.
+func _weapon_icon(i: int) -> Dictionary:
+	var idx := _style_index(i)
+	if Visuals.textured(idx):
+		return {"texture": Visuals.style(idx)["texture"]}
+	return ICONS[i]
+
+
+## Issue #750: a WEAPONS index onto the WeaponVisuals STYLES order —
+## identity for the first four slots, then +1 to skip the ROCK tool
+## style (4) sitting between the spear and the mine there (the same
+## map Weapon._held_style_index uses, minus its rock arm).
+func _style_index(i: int) -> int:
+	return i if i < 4 else i + 1
+
+
+## Issue #750: the icon canvas of one slot — the weapon's PICTURE when
+## the dict carries a "texture", otherwise the geometrical shape (the
+## tool icons and the weapon fallback).
 func _make_icon(icon_def: Dictionary) -> Control:
 	var icon := ShapeIcon.new()
 	icon.icon = icon_def
@@ -619,13 +659,26 @@ func refresh_tools() -> void:
 			slot.modulate = Color(1, 1, 1, 0.35)
 
 
-## Issue #64: minimal icon canvas — draws one shape centered in the slot.
+## Issue #64: minimal icon canvas — draws one shape centered in the
+## slot; since issue #750 it also draws a weapon's PICTURE (the dict's
+## "texture") aspect-fitted and centered instead.
 class ShapeIcon extends Control:
 	var icon: Dictionary
 	var icon_scale := 1.0
 
 	func _draw() -> void:
 		var c := size / 2.0
+		# Issue #750: a picture icon — the weapon's sprite, aspect-fitted
+		# into the slot and centered (the registry textures are 4x the
+		# drawn size, so the fit downscales them smoothly).
+		var tex: Texture2D = icon.get("texture", null) as Texture2D
+		if tex != null and tex.get_width() > 0 and tex.get_height() > 0:
+			var fit: float = minf(size.x / tex.get_width(),
+				size.y / tex.get_height()) * icon_scale
+			var s: Vector2 = Vector2(
+				tex.get_width(), tex.get_height()) * fit
+			draw_texture_rect(tex, Rect2(c - s / 2.0, s), false)
+			return
 		var col: Color = icon.get("color", Color.WHITE)
 		var shape: String = icon.get("shape", "rect")
 		if shape == "circle":
