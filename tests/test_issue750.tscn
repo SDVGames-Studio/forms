@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tests/test_issue750.gd" id="1_i750"]
+
+[node name="Issue750Test" type="Node"]
+script = ExtResource("1_i750")
