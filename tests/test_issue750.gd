@@ -2,8 +2,9 @@ extends Node
 ## Regression check for issue #750: every WEAPON inventory slot shows
 ## the weapon's real PICTURE — the cartoon sprite from the WeaponVisuals
 ## registry, the same one the character holds in hands — while the TOOL
-## slots keep their geometric icons, and the mobile enlargement still
-## works (the pictures fit the bigger slots themselves).
+## slots keep their geometric icons (the ROCK's slot shows its boulder
+## picture since issue #762), and the mobile enlargement still works
+## (the pictures fit the bigger slots themselves).
 ##
 ## Run headless: godot --headless res://tests/test_issue750.tscn
 ## Exit code 0 = pass.
@@ -42,14 +43,21 @@ func _ready() -> void:
 		print("ISSUE750 weapon ", i, " ", names[i], " picture=", same_tex)
 		ok = ok and same_tex
 
-	# --- Tool slots: still geometric (no pictures). ---
+	# --- Tool slots: still geometric (no pictures) — except the ROCK
+	# (issue #762): its slot shows the cartoon boulder sprite, the same
+	# texture the character holds and the thrown body flies. ---
+	var rock_tex: Texture2D = Visuals.STYLES[4]["texture"]
 	for i in mini(tool_slots.size(), ToolState.TOOLS.size()):
 		var tslot: Button = tool_slots[i]
 		var tdef: Dictionary = tslot.get_child(0).get("icon")
-		var no_tex: bool = not tdef.has("texture")
+		var good: bool
+		if ToolState.TOOLS[i] == "Rock":
+			good = tdef.has("texture") and tdef["texture"] == rock_tex
+		else:
+			good = not tdef.has("texture")
 		print("ISSUE750 tool ", i, " ", ToolState.TOOLS[i],
-			" geometric=", no_tex)
-		ok = ok and no_tex
+			" icon_ok=", good)
+		ok = ok and good
 
 	# --- Mobile layout: the slots still grow to 120x88 and the pictures
 	# keep icon_scale 1 — they fit the doubled slot by themselves. ---

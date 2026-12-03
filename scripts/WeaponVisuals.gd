@@ -53,11 +53,11 @@ extends RefCounted
 ## jackhammer, railgun, pistol, baseball bat, circular saw, shovel.
 
 ## Issue #723 (roadmap part 4e — arsenal consistency & cleanup): the
-## migration is COMPLETE — every weapon slot renders through its
-## cartoon sprite (only the rock TOOL keeps the plain rectangle, out
-## of the arsenal's scope by the issue text). The arsenal-wide
+## migration is COMPLETE — every WEAPON slot renders through its
+## cartoon sprite, and issue #762 moved the LAST plain style: the rock
+## TOOL now carries its own boulder sprite too. The arsenal-wide
 ## conventions are uniform and pinned by tests/test_issue723.gd: all
-## eleven generators share the one recipe (the character outline
+## twelve generators share the one recipe (the character outline
 ## color, the 16x work scale, the 1.8 in-game-px bold outline), and
 ## every registry draw size is exactly a quarter of its texture's
 ## pixel size (the 4:1 source:draw ratio), so the on-screen outline
@@ -101,6 +101,12 @@ const SHOVEL_TEX := preload("res://assets/weapons/entrenching_shovel.png")
 ## small spark burst.
 const JACKHAMMER_TEX := preload("res://assets/weapons/jackhammer.png")
 const CIRCULAR_SAW_TEX := preload("res://assets/weapons/circular_saw.png")
+## Issue #762: the rock TOOL's boulder — the cartoon stone the
+## character carries in hands while aiming the throw, the thrown rigid
+## body draws in flight and at rest, and the inventory tool slot shows
+## as its picture. One texture for all three sides (the #719
+## grenade/mine pattern, extended to the tool).
+const ROCK_TEX := preload("res://assets/weapons/rock.png")
 
 ## Issue #559: default distance from the body CENTRE along the aim axis
 ## — the 64 px reference body's EDGE (32 px), outside the modular
@@ -162,7 +168,19 @@ const STYLES: Array = [
 			"inner": Color(0.55, 0.68, 0.95, 1),
 			"core": Color(0.93, 0.97, 1.0, 1),
 		}},
-	{"size": Vector2(14, 14), "color": Color(0.55, 0.5, 0.45, 1)},  # rock (tool)
+	{# 4 rock — issue #762: the rock TOOL gets its cartoon boulder — a
+	 # lumpy gray-brown stone with flat facets and speck mottle that
+	 # reads at ANY rotation (the thrown body tumbles). One texture
+	 # serves all three sides: HELD in hands while aiming (the #234
+	 # arm), the THROWN body (PROJECTILE_SPRITES) and the INVENTORY
+	 # slot picture. The drawn size grows 14x14 -> 16x16 — the exact
+	 # quarter of the 64x64 texture (the shared 4:1 ratio) and the
+	 # throw's own physics rectangle; nothing reads this size. The
+	 # hold rides the grenade's lobbed-tool tuning (same waist hold,
+	 # same small arm kick on the release).
+		"size": Vector2(16, 16), "color": Color(0.55, 0.5, 0.45, 1),
+		"texture": ROCK_TEX,
+		"anchor": 30.0, "lift_keep": 0.3, "drop": 8.0, "recoil": 6.0},
 	{# 5 mine — issue #719 (roadmap part 4a): the naval contact mine —
 	 # dark navy hull with a stud ring that reads at ANY rotation (the
 	 # placed body rests at arbitrary angles). The dormant mine stays
@@ -329,21 +347,24 @@ static func flash_style(idx: int) -> Dictionary:
 	return style(idx).get("flash", DEFAULT_FLASH) as Dictionary
 
 
-## Issue #719 (roadmap part 4a): the THROWN and PLACED sides of the two
+## Issue #719 (roadmap part 4a): the THROWN and PLACED sides of the
 ## lobbed weapons — the sprite and drawn size their RIGID BODIES render
 ## in flight and at rest (ProjectileBody's grenade/mine kinds), keyed
 ## by kind name, so the in-world art comes from this registry too
-## instead of a second table. The drawn sizes sit a touch above the
-## 14 px physics rectangles so the silhouettes stay readable at
-## gameplay scale; hitboxes and every gameplay number are frozen by
-## the #680 constraints.
+## instead of a second table. Issue #762: the rock TOOL's thrown body
+## joined — it crumbles instead of exploding, but until it does it is
+## a flying boulder and now looks like one. The drawn sizes sit a
+## touch above the 14 px physics rectangles so the silhouettes stay
+## readable at gameplay scale; hitboxes and every gameplay number are
+## frozen by the #680 constraints.
 const PROJECTILE_SPRITES := {
 	"grenade": {"texture": GRENADE_TEX, "size": Vector2(16, 16)},
 	"mine": {"texture": MINE_TEX, "size": Vector2(18, 18)},
+	"rock": {"texture": ROCK_TEX, "size": Vector2(16, 16)},
 }
 
 
 ## The projectile-sprite entry for a kind name ({} when the kind keeps
-## its code-drawn visual — the saw, the rock, the rocket body).
+## its code-drawn visual — the saw, the rocket body).
 static func projectile_sprite(kind_name: String) -> Dictionary:
 	return PROJECTILE_SPRITES.get(kind_name, {}) as Dictionary

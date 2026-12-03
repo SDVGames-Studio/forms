@@ -124,13 +124,15 @@ var _infinity_text := "∞"
 
 ## Issue #179: per-tool icon shapes (mirrors the old ToolInventory
 ## panel): switch = yellow bar pair, teleport = cyan ring, shield =
-## blue vertical bar. Issue #227: rock = gray boulder circle.
-## Issue #690: talk = warm speech balloon.
+## blue vertical bar. Issue #690: talk = warm speech balloon.
+## Issue #762: rock = its cartoon BOULDER sprite (the same picture the
+## character holds in hands and the thrown body flies — the #750
+## weapon-picture pattern, extended to the tool).
 const TOOL_ICONS: Array = [
 	{"shape": "rect", "size": Vector2(30, 6), "color": Color(0.9, 0.9, 0.4, 1)},
 	{"shape": "ring", "radius": 9.0, "color": Color(0.2, 0.7, 0.95, 1)},
 	{"shape": "rect", "size": Vector2(16, 22), "color": Color(0.25, 0.4, 0.95, 1)},
-	{"shape": "circle", "radius": 10.0, "color": Color(0.55, 0.5, 0.45, 1)},
+	{"texture": preload("res://assets/weapons/rock.png")},
 	{"shape": "bubble", "radius": 10.0, "color": Color(0.98, 0.88, 0.55, 1)},
 ]
 
@@ -287,7 +289,10 @@ func _apply_mobile_layout() -> void:
 	for i in _tool_slots.size():
 		_tool_slots[i].custom_minimum_size = Vector2(120, 88)
 		var ticon: ShapeIcon = _tool_slots[i].get_child(0)
-		ticon.icon_scale = 2.0
+		# Issue #762: the rock tool's PICTURE self-fits the doubled slot
+		# like the weapon pictures — only the geometric shapes grow.
+		if not ticon.icon.has("texture"):
+			ticon.icon_scale = 2.0
 		ticon.queue_redraw()
 		# Issue #305: the use counters grow with the slots.
 		_tool_slot_counts[i].add_theme_font_size_override("font_size", 26)
