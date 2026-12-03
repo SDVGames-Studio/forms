@@ -62,9 +62,9 @@ class MainMenuDriver extends Node:
 		var version_label: Label = menu.get_node_or_null(
 			"%VersionLabel") as Label
 		var version_ok: bool = version_label != null \
-			and version_label.text == "v1.1.0" \
+			and version_label.text == "v1.2.0" \
 			and ProjectSettings.get_setting(
-				"application/config/version", "") == "1.1.0"
+				"application/config/version", "") == "1.2.0"
 		print("MAINMENU version_ok=", version_ok)
 		ok = ok and version_ok
 
