@@ -11,14 +11,23 @@ extends Node
 ## broadcasts the whole setup after every change. A connected player
 ## may edit exactly the teams the host assigned to them (name, color,
 ## members) — the edit travels to the host as a request and comes
-## back inside the next setup broadcast. Turning the connection into
+## back inside the next setup broadcast. Issue #756: the broadcast
+## carries the MATCH PARAMETERS too (turn time, night regime, spawn
+## regime — the clients' read-only form fields follow the host), and
+## the host's START announces the match start to the connected
+## players before the connection closes (they keep a clear notice
+## instead of a dump to the main menu). Turning the connection into
 ## a synchronized shared MATCH (figures moving over the wire) remains
-## the next step, exactly as before this rework.
+## the next step (issue #761), exactly as before this rework.
 
 signal players_changed
 signal setup_changed
 signal client_connected
 signal connection_lost(reason: String)
+## Issue #756 (sub-issue #760): emitted on a CLIENT when the host
+## announces the match start right before the lobby connection
+## closes.
+signal match_started
 
 ## The nickname persists between runs (user://lan_settings.cfg).
 const SETTINGS_PATH := "user://lan_settings.cfg"
@@ -39,6 +48,14 @@ var nickname := ""
 var team_peers: Dictionary = {}
 ## The host's last broadcast level pick (clients mirror it).
 var setup_level: Dictionary = {}
+## Issue #756 (sub-issue #759): the host's last broadcast match
+## parameters — {turn_time: float, night_regime: bool,
+## spawn_regime: int} — so a client mirrors the host's form.
+var setup_params: Dictionary = {}
+## Issue #756 (sub-issue #760): true on a client once the host
+## announced the match start — the connection is about to close,
+## but not because the host abandoned the lobby.
+var host_started := false
 
 var _players: Dictionary = {}
 var _setup_open := false
@@ -64,6 +81,8 @@ func host_game(port: int, nick: String) -> bool:
 	is_host = true
 	team_peers = {}
 	setup_level = {}
+	setup_params = {}
+	host_started = false
 	_setup_open = false
 	_players = {1: nickname}
 	players_changed.emit()
@@ -80,6 +99,8 @@ func join_game(address: String, port: int, nick: String) -> bool:
 	is_host = false
 	team_peers = {}
 	setup_level = {}
+	setup_params = {}
+	host_started = false
 	_setup_open = false
 	_players = {}
 	return true
@@ -96,6 +117,8 @@ func shutdown() -> void:
 	is_host = false
 	team_peers = {}
 	setup_level = {}
+	setup_params = {}
+	host_started = false
 	_setup_open = false
 	_players = {}
 
@@ -150,14 +173,20 @@ func team_peer(team_index: int) -> int:
 # ------------------------------------------------- host (authority) --
 
 ## Host: broadcast the whole setup (team set + driver assignments +
-## the level pick) so every client's setup menu mirrors this one.
+## the level pick + the match parameters, issue #756) so every
+## client's setup menu mirrors this one.
 func push_setup(level_choice: Dictionary) -> void:
 	if not (active and is_host):
 		return
 	_setup_open = true
 	setup_level = level_choice.duplicate(true)
+	setup_params = {
+		"turn_time": GameConfig.turn_time,
+		"night_regime": GameConfig.night_regime,
+		"spawn_regime": GameConfig.spawn_regime,
+	}
 	_sync_setup.rpc(GameConfig.teams.duplicate(true), setup_level,
-		team_peers.duplicate(true))
+		team_peers.duplicate(true), setup_params.duplicate(true))
 
 
 ## Client: send an edit of an assigned team to the host — the host
@@ -201,6 +230,16 @@ func _request_team_change(team_index: int, team: Dictionary) -> void:
 	push_setup(setup_level)
 
 
+## Host (issue #756, sub-issue #760): announce the match start to
+## every connected player BEFORE closing the session — the clients
+## show a clear "the host started the match" state instead of a raw
+## disconnect. Call right before shutdown().
+func notify_match_started() -> void:
+	if not (active and is_host):
+		return
+	_notify_match_started.rpc()
+
+
 # --------------------------------------------------- client (mirror) --
 
 @rpc("authority", "call_remote", "reliable")
@@ -212,7 +251,8 @@ func _sync_players(players: Dictionary) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func _sync_setup(teams: Array, level: Dictionary, peers: Dictionary) -> void:
+func _sync_setup(teams: Array, level: Dictionary, peers: Dictionary,
+		params: Dictionary) -> void:
 	if is_host:
 		return
 	GameConfig.teams = teams
@@ -220,7 +260,28 @@ func _sync_setup(teams: Array, level: Dictionary, peers: Dictionary) -> void:
 	setup_level = level.duplicate(true)
 	GameConfig.level_path = str(level.get("path", ""))
 	GameConfig.custom_level_name = str(level.get("custom_stem", ""))
+	# Issue #756 (sub-issue #759): the host's match parameters ride
+	# the broadcast — the client's GameConfig mirrors them so the
+	# (read-only) form fields can follow the host's edits.
+	if params.has("turn_time"):
+		GameConfig.turn_time = clampf(float(params["turn_time"]), 5.0, 120.0)
+	if params.has("night_regime"):
+		GameConfig.night_regime = bool(params["night_regime"])
+	if params.has("spawn_regime"):
+		GameConfig.spawn_regime = clampi(int(params["spawn_regime"]), 0,
+				SpawnRegime.REGIME_LABELS.size() - 1)
 	setup_changed.emit()
+
+
+## Issue #756 (sub-issue #760): the host's start notice — the lobby
+## is ending because the MATCH is starting, not because the host
+## left.
+@rpc("authority", "call_remote", "reliable")
+func _notify_match_started() -> void:
+	if is_host:
+		return
+	host_started = true
+	match_started.emit()
 
 
 # ---------------------------------------------------- ENet callbacks --
@@ -261,5 +322,12 @@ func _on_connection_failed() -> void:
 
 
 func _on_server_disconnected() -> void:
+	# Issue #756 (sub-issue #760): when the host started the match the
+	# drop is EXPECTED — the reason must say so (the flag is captured
+	# first: shutdown() resets it).
+	var started := host_started
 	shutdown()
-	connection_lost.emit("The host closed the game.")
+	if started:
+		connection_lost.emit("The host started the match.")
+	else:
+		connection_lost.emit("The host closed the game.")

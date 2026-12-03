@@ -63,9 +63,11 @@ extends Control
 ## connected players by nickname. A connected player may edit
 ## (name, color, members) exactly the teams the host assigned to
 ## them — the edit travels to the host and comes back inside the
-## next broadcast. When the host STARTS, the lobby ends (the match
-## runs on the host device; the synchronized shared match over the
-## wire remains the next step).
+## next broadcast. When the host STARTS, the connected players get
+## a clear "the host started the match" notice (issue #756) instead
+## of a silent dump to the main menu; the match itself still runs
+## on the host device (the synchronized shared match over the wire
+## is issue #761).
 
 ## Issue #394 rework v4 (owner 2026-11-28): the member grids pick the
 ## level's OWN per-team member count ("level_members"), fully
@@ -179,6 +181,10 @@ var _compact_boxes: Dictionary = {}
 var _lan := false
 ## Issue #649: true on the hosting machine — the lobby's authority.
 var _lan_host := false
+## Issue #756 (sub-issue #760): the host announced the match start —
+## this lobby shows the notice and stays up when the connection
+## then closes (Back is the way out).
+var _lan_match_started := false
 
 @onready var _level_option: OptionButton = %LevelOption
 @onready var _level_filter: LineEdit = %LevelFilter
@@ -190,6 +196,9 @@ var _lan_host := false
 @onready var _add_team_button: Button = %AddTeamButton
 @onready var _start_button: Button = %StartButton
 @onready var _back_button: Button = %BackButton
+## Issue #756 (sub-issue #760): the in-form notice shown to a
+## connected player once the host starts the match.
+@onready var _status_label: Label = %StatusLabel
 
 
 func _ready() -> void:
@@ -207,14 +216,13 @@ func _ready() -> void:
 	# players.
 	_lan = LanSession.active
 	_lan_host = LanSession.active and LanSession.is_host
-	_turn_time.value_changed.connect(func(value: float) -> void: GameConfig.turn_time = value)
+	_turn_time.value_changed.connect(_on_turn_time_changed)
 	# Issue #367: the night regime is picked here, before the game.
-	_night_regime.toggled.connect(func(on: bool) -> void: GameConfig.night_regime = on)
+	_night_regime.toggled.connect(_on_night_regime_toggled)
 	# Issue #523: the spawn regime is picked here, before the game.
 	for label in SpawnRegime.REGIME_LABELS:
 		_spawn_regime.add_item(label)
-	_spawn_regime.item_selected.connect(func(index: int) -> void:
-		GameConfig.spawn_regime = index)
+	_spawn_regime.item_selected.connect(_on_spawn_regime_selected)
 	# `select` does not emit `item_selected`, so the stored choice is
 	# restored without being written back.
 	_spawn_regime.select(GameConfig.spawn_regime)
@@ -268,6 +276,7 @@ func _ready() -> void:
 		LanSession.setup_changed.connect(_on_lan_setup_changed)
 		LanSession.players_changed.connect(_on_lan_players_changed)
 		LanSession.connection_lost.connect(_on_lan_connection_lost)
+		LanSession.match_started.connect(_on_lan_match_started)
 		if not _lan_host:
 			# The host owns the match setup: everything but the edits of
 			# the team assigned to this player is read-only here, and only
@@ -378,10 +387,11 @@ func _on_level_filter_changed(_text: String) -> void:
 
 func _on_start_pressed() -> void:
 	if _lan:
-		# Issue #649: the shared lobby ends when the host starts — the
-		# match runs on this device (the connected players are returned
-		# to the main menu by the dropped connection; the synchronized
-		# shared match over the wire remains the next step).
+		# Issue #756 (sub-issue #760): announce the match start BEFORE
+		# the connection closes — the connected players keep a clear
+		# notice instead of a silent dump to the main menu. (The
+		# synchronized shared match over the wire is sub-issue #761.)
+		LanSession.notify_match_started()
 		LanSession.shutdown()
 	# Issue #643: the spectate duels have nothing to configure — START
 	# runs them directly, exactly like the old levels-menu buttons.
@@ -432,6 +442,30 @@ func _persist_roster_set() -> void:
 		GameConfig.teams[i]["color"] = _game_identity[i]["color"]
 	GameConfig.save_teams()
 	GameConfig.teams = live
+
+
+## Issue #756 (sub-issue #759): the host's match-parameter edits
+## ride the next setup broadcast; offline they only touch
+## GameConfig (a connected player's fields are read-only and mirror
+## the broadcasts instead).
+func _on_turn_time_changed(value: float) -> void:
+	GameConfig.turn_time = value
+	_broadcast_parameter_change()
+
+
+func _on_night_regime_toggled(on: bool) -> void:
+	GameConfig.night_regime = on
+	_broadcast_parameter_change()
+
+
+func _on_spawn_regime_selected(index: int) -> void:
+	GameConfig.spawn_regime = index
+	_broadcast_parameter_change()
+
+
+func _broadcast_parameter_change() -> void:
+	if _lan_host:
+		LanSession.push_setup(_level_choice)
 
 
 # -------------------------------------------------- teams (issue #521) --
@@ -632,6 +666,12 @@ func _apply_remote_setup() -> void:
 		_level_choice = LanSession.setup_level
 	_apply_level_choice()
 	_rebuild_level_options()
+	# Issue #756 (sub-issue #759): mirror the host's broadcast match
+	# parameters in the read-only form fields — no signals, so
+	# nothing is written back (a later host edit re-broadcasts).
+	_turn_time.set_value_no_signal(GameConfig.turn_time)
+	_night_regime.button_pressed = GameConfig.night_regime
+	_spawn_regime.select(GameConfig.spawn_regime)
 	_rebuild_team_rows()
 
 
@@ -652,9 +692,23 @@ func _on_lan_players_changed() -> void:
 
 
 func _on_lan_connection_lost(_reason: String) -> void:
-	# The host left (or the connection died): the lobby is over —
-	# back to the main menu (the session already shut down).
+	# Issue #756 (sub-issue #760): a disconnect that FOLLOWS the
+	# host's match-start notice leaves the notice up — Back is the
+	# way out. Any other loss (the host really left, the connection
+	# died) still returns to the main menu (the session already shut
+	# down).
+	if _lan_match_started:
+		return
 	get_tree().change_scene_to_file("res://scenes/Main.tscn")
+
+
+## Issue #756 (sub-issue #760): the host started the match — show
+## the notice and stay; the connection is about to close on purpose.
+func _on_lan_match_started() -> void:
+	_lan_match_started = true
+	_rename_team_index = -1
+	_status_label.visible = true
+	_rebuild_team_rows()
 
 
 ## Issue #537 rework v2: the team's little grid table — tiered by the
