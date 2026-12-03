@@ -7,16 +7,51 @@ extends Node
 ##   sees).
 ## - SpawnRegime.apply spawns a SpawnChooser child on the level which
 ##   PAUSES the tree (the first-team roll must wait for the player)
-##   and hands it the hero team's figures in group order, hero first.
-## - confirm_spot() drops the current figure onto the first VALID
-##   surface under local gravity beneath the click (floor + clearance,
-##   exactly like the random regimes' sampler); a bad click is
-##   rejected and advances nothing.
-## - After the last figure the pause lifts and the chooser is gone;
-##   computer/hot-seat teams and un-placed figures keep their authored
-##   positions (Esc/cancel leaves the rest where they were staged).
-## - With a computer-played hero team (AI vs AI) no chooser appears —
-##   the designer regime runs instead.
+##   and hands it the TURN-BASED placement plan — one teammate per
+##   team per round, teams in play order (owner rework 2026-11-27,
+##   "make spawning turn-based too").
+## - A HAND entry (first-team figure) is placed by the player:
+##   confirm_spot() drops it onto the first VALID surface under local
+##   gravity beneath the click (floor + clearance, exactly like the
+##   random regimes' sampler); a bad click is rejected and advances
+##   nothing.
+## - A SCRIPT entry (the other teams' figures) is placed automatically
+##   one AUTO_STEP beat after it becomes current — the plan interleaves
+##   them BETWEEN the player's placements, so the spawn order mirrors
+##   the turn order. A click while a script beat runs is ignored.
+## - After the last entry the pause lifts and the chooser is gone;
+##   the other teams' figures keep their authored positions (and are
+##   revealed on them), un-placed figures of a cancel too — the
+##   current figure returns to its authored spot instead of staying
+##   at the cursor.
+## - Camera unblock (owner rework 2026-11-21, "unblock camera in the
+##   spawn regime"): the chooser keeps every player_camera in
+##   PROCESS_MODE_ALWAYS through its pause (pan/zoom keep working)
+##   and restores the mode after; it also joins the "spawn_chooser"
+##   group so ZoomCamera can fall placement clicks through.
+## - Global camera default (owner rework 2026-11-24, "make the global
+##   camera a default cam mode"): the phase flips the shared camera
+##   MODE to GLOBAL for the placement — a follow camera chased the
+##   cursor-snapped figure off the level — and restores the mode the
+##   player had (both when the last figure is placed and on cancel).
+## - Script-placed cast (owner rework 2026-11-26, "before I place
+##   character it shouldn't exist on the ground" / "computer didn't
+##   place any character at all"): the staged cast enters the phase
+##   HIDDEN — a figure exists on the field only once it is placed.
+## - Rework (owner 2026-11-20, "this regime doesn't work"): with the
+##   #617-rework-v2 ALL-COMPUTER default the chooser still engages —
+##   the hand on the mouse places the first team whether the team
+##   plays as a human or as the computer. Only a level with NO
+##   first-team figures (pure spectate staging) falls back to the
+##   designer regime.
+## - Hot-seat rework (owner 2026-11-27, "I was able to choose spawn
+##   points only for the first player, but the second player's team
+##   teammates were placed by the computer too"): every team
+##   configured "player" places its figures BY HAND — the hero team
+##   plus the staged hot-seat teams (their figures' entries carry
+##   hand=true through GameConfig.team_controller_for_color, the same
+##   source TurnController's hot-seat input gating reads); only the
+##   computer teams' figures keep the script beats.
 ##
 ## The floor is thick so its underside is a second walkable surface
 ## (local gravity pulls up below the slab, like Level4's underside
@@ -33,6 +68,7 @@ class DummyFigure extends Node2D:
 
 const IndestructibleScript := preload(
 	"res://scripts/IndestructibleGround.gd")
+const ZoomCameraScript := preload("res://scripts/ZoomCamera.gd")
 
 ## Wide, thick floor: 3200x400, top surface at y=400.
 const FLOOR_W := 3200.0
@@ -49,6 +85,12 @@ const STAND_Y := FLOOR_TOP - STAND_OFF
 ## A pause-free timer that still fires while the chooser holds the
 ## tree paused (SceneTreeTimer with process_always).
 const TICK := 0.05
+
+## The plan this level must build: 3 player figures + one 2-figure
+## enemy team — Hero, Npc0, Mate1, Npc1, Mate2, hand flags T,F,T,F,T
+## (owner rework 2026-11-27: turn-based spawning).
+const PLAN_NAMES := ["Hero", "Npc0", "Mate1", "Npc1", "Mate2"]
+const PLAN_HANDS := [true, false, true, false, true]
 
 
 func _ready() -> void:
@@ -80,8 +122,20 @@ func _ready() -> void:
 
 	# --- apply() spawns a chooser that pauses the tree. ---
 	var level := _build_level()
+	# Owner rework 2026-11-21: a camera in the player_camera group —
+	# the chooser must keep it LIVE (PROCESS_MODE_ALWAYS) through the
+	# pause and restore its mode after the phase.
+	var camera := Camera2D.new()
+	camera.name = "Camera"
+	camera.process_mode = Node.PROCESS_MODE_PAUSABLE
+	camera.add_to_group("player_camera")
+	level.add_child(camera)
 	add_child(level)
 	var players: Array = _players(level)
+	# Owner rework 2026-11-24: the player sat on a FOLLOW camera type
+	# (character global) before the level — the phase must default to
+	# GLOBAL and hand the follow type back afterwards.
+	ZoomCameraScript.camera_mode = ZoomCameraScript.MODE_STATIC
 	GameConfig.spawn_regime = SpawnRegime.REGIME_CHOOSE
 	SpawnRegime.apply(level)
 	await _tick(8)
@@ -93,13 +147,48 @@ func _ready() -> void:
 		if not get_tree().paused:
 			_fail("chooser did not pause the tree")
 			failed = true
-		if chooser.figures.size() != 3 \
-				or chooser.figures[0].name != "Hero":
-			_fail("chooser got %d figures, first %s"
-					% [chooser.figures.size(),
-					str(chooser.figures[0].name if chooser.figures.size() > 0
-					else "-")])
+		if camera.process_mode != Node.PROCESS_MODE_ALWAYS:
+			_fail("camera stayed frozen during the choose phase")
 			failed = true
+		if ZoomCameraScript.camera_mode != ZoomCameraScript.MODE_GLOBAL:
+			_fail("choose phase did not default the camera to GLOBAL")
+			failed = true
+		if not chooser.is_in_group("spawn_chooser"):
+			_fail("chooser is not in the spawn_chooser group")
+			failed = true
+		# --- Owner rework 2026-11-27 ("make spawning turn-based too"):
+		# --- the plan interleaves the teams — one teammate per team per
+		# --- round, the player's figures alternating with the script's.
+		var plan: Array = chooser.entries
+		if plan.size() != PLAN_NAMES.size():
+			_fail("chooser got %d entries, want %d"
+					% [plan.size(), PLAN_NAMES.size()])
+			failed = true
+		else:
+			for i in plan.size():
+				var entry: Dictionary = plan[i]
+				if str((entry["figure"] as Node).name) != PLAN_NAMES[i]:
+					_fail("entry %d is %s, want %s" % [i,
+							str((entry["figure"] as Node).name),
+							PLAN_NAMES[i]])
+					failed = true
+				if bool(entry["hand"]) != PLAN_HANDS[i]:
+					_fail("entry %d hand flag is %s" % [i,
+							str(entry["hand"])])
+					failed = true
+		# --- Owner rework 2026-11-26: the cast starts HIDDEN — only the
+		# --- figure being placed exists on the field, at the cursor. ---
+		if not players[0].visible:
+			_fail("the figure being placed is not revealed at the cursor")
+			failed = true
+		for figure in players.slice(1):
+			if figure.visible:
+				_fail("an un-placed player figure exists on the ground")
+				failed = true
+		for figure in _enemies(level):
+			if figure.visible:
+				_fail("an enemy figure exists before it is placed")
+				failed = true
 		# --- A bad click (far off the floor, nothing within reach) — the
 		# gravity-directed ray cannot reach any surface, so nothing moves. ---
 		if chooser.confirm_spot(Vector2(5000.0, 5000.0)):
@@ -108,14 +197,43 @@ func _ready() -> void:
 		if chooser.get("_index") != 0:
 			_fail("a rejected click advanced the index")
 			failed = true
-		# --- Confirmed clicks place the figures on the floor. ---
-		for x in [220.0, 640.0, 1060.0]:
-			if not chooser.confirm_spot(Vector2(x, 80.0)):
-				_fail("spot at x=%s was rejected" % str(x))
-				failed = true
-		await _tick(4)
+		# --- A click while a script beat runs is ignored: place the hero,
+		# --- and BEFORE the enemy's beat fires the next hand figure is
+		# --- not placeable yet.
+		if not chooser.confirm_spot(Vector2(220.0, 80.0)):
+			_fail("spot at x=220 was rejected")
+			failed = true
+		if chooser.confirm_spot(Vector2(640.0, 80.0)):
+			_fail("a click during a script beat placed a figure")
+			failed = true
+		# --- Confirmed clicks and script beats alternate (turn-based):
+		# --- each beat is one AUTO_STEP, the waits cover it.
+		await _tick(6)
+		var npc0: Node2D = _enemies(level)[0]
+		if not npc0.visible or npc0.position != Vector2(60, 60):
+			_fail("the first enemy was not script-placed on its spot")
+			failed = true
+		if not chooser.confirm_spot(Vector2(640.0, 80.0)):
+			_fail("spot at x=640 was rejected")
+			failed = true
+		await _tick(6)
+		var npc1: Node2D = _enemies(level)[1]
+		if not npc1.visible or npc1.position != Vector2(60, 60):
+			_fail("the second enemy was not script-placed on its spot")
+			failed = true
+		if not chooser.confirm_spot(Vector2(1060.0, 80.0)):
+			_fail("spot at x=1060 was rejected")
+			failed = true
+		# The last entry placed — the plan is done and the phase ends.
+		await _tick(2)
 		if get_tree().paused:
 			_fail("still paused after the last figure")
+			failed = true
+		if camera.process_mode != Node.PROCESS_MODE_PAUSABLE:
+			_fail("camera process mode not restored after the phase")
+			failed = true
+		if ZoomCameraScript.camera_mode != ZoomCameraScript.MODE_STATIC:
+			_fail("camera MODE not restored after the phase")
 			failed = true
 		if level.get_node_or_null("SpawnChooser") != null:
 			_fail("chooser still on the level after finishing")
@@ -131,11 +249,16 @@ func _ready() -> void:
 			if figure.position != Vector2(60, 60):
 				_fail("chooser moved an enemy figure")
 				failed = true
+			if not figure.visible:
+				_fail("enemy figure was not script-placed")
+				failed = true
 
 	level.queue_free()
 	await _tick(2)
 
-	# --- Esc/cancel: the rest keeps the authored positions. ---
+	# --- Esc/cancel: the rest keeps the authored positions — including
+	# --- the figure that was following the cursor (owner rework
+	# --- 2026-11-27: it returns to its authored spot, not the mouse). ---
 	var level2 := _build_level()
 	add_child(level2)
 	SpawnRegime.apply(level2)
@@ -148,10 +271,30 @@ func _ready() -> void:
 		if not chooser2.confirm_spot(Vector2(300.0, 80.0)):
 			_fail("cancel-path spot was rejected")
 			failed = true
+		# The hero is placed; the enemy's beat fires and the next hand
+		# figure becomes current — it follows the cursor.
+		await _tick(6)
+		var followed := _players(level2)[1] as Node2D
+		if not followed.visible:
+			_fail("the next hand figure was not revealed at the cursor")
+			failed = true
+		var followed_at := followed.position
+		if followed_at == Vector2(60, 60):
+			_fail("the hand figure never followed the cursor")
+			failed = true
 		chooser2.cancel()
-		await _tick(4)
+		if followed.position != Vector2(60, 60):
+			_fail("cancel did not return the current figure home (%s)"
+					% str(followed.position))
+			failed = true
+		# Cancel script-places the rest — the un-placed players and the
+		# enemies — one figure per beat; wait out the tail.
+		await _tick(20)
 		if get_tree().paused:
 			_fail("cancel did not lift the pause")
+			failed = true
+		if ZoomCameraScript.camera_mode != ZoomCameraScript.MODE_STATIC:
+			_fail("camera MODE not restored after cancel")
 			failed = true
 		var placed2 := _players(level2)
 		if placed2.is_empty() \
@@ -162,14 +305,24 @@ func _ready() -> void:
 			if figure.position != Vector2(60, 60):
 				_fail("cancel moved an un-placed figure")
 				failed = true
+			if not figure.visible:
+				_fail("cancel did not script-place an un-placed figure")
+				failed = true
+		for figure in _enemies(level2):
+			if not figure.visible:
+				_fail("cancel did not script-place an enemy figure")
+				failed = true
 	level2.queue_free()
 	await _tick(2)
 
-	# --- AI vs AI: no human hero — the designer regime runs. ---
+	# --- All-computer set (the #617-rework-v2 DEFAULT): the chooser
+	# --- must STILL engage — the owner picked the regime, the default
+	# --- team set is all-computer, and the old controller fallback
+	# --- silently ran the designer regime instead (owner 2026-11-20).
 	GameConfig.teams = [{
 		"label": "Bots", "color": Color(0.7, 0.7, 0.7),
 		"controller": "computer", "shape": "square",
-		"members": ["B1", "B2", "B3"],
+		"names": ["B1", "B2", "B3"],
 	}]
 	if GameConfig.team_controller(0) != "computer":
 		_fail("computer hero team did not register")
@@ -178,19 +331,166 @@ func _ready() -> void:
 	add_child(level3)
 	SpawnRegime.apply(level3)
 	await _tick(8)
-	if level3.get_node_or_null("SpawnChooser") != null:
-		_fail("chooser appeared for a computer hero team")
+	var chooser3 := level3.get_node_or_null("SpawnChooser")
+	if chooser3 == null:
+		_fail("chooser skipped an all-computer first team (owner rework)")
 		failed = true
-	var designed := _players(level3)
+	else:
+		if not get_tree().paused:
+			_fail("all-computer chooser did not pause the tree")
+			failed = true
+		if chooser3.entries.size() != PLAN_NAMES.size():
+			_fail("all-computer chooser got %d entries"
+					% chooser3.entries.size())
+			failed = true
+		if not chooser3.confirm_spot(Vector2(420.0, 80.0)):
+			_fail("all-computer spot was rejected")
+			failed = true
+		chooser3.cancel()
+		# The tail script-places the rest (one figure per beat).
+		await _tick(24)
+		if get_tree().paused:
+			_fail("all-computer cancel did not lift the pause")
+			failed = true
+		var bots := _players(level3)
+		if bots.is_empty() \
+				or absf(bots[0].position.y - STAND_Y) > 1.0:
+			_fail("the all-computer figure was not placed by hand")
+			failed = true
+		for figure in bots.slice(1):
+			if figure.position != Vector2(60, 60):
+				_fail("all-computer cancel moved an un-placed figure")
+				failed = true
+			if not figure.visible:
+				_fail("all-computer cancel did not script-place a figure")
+				failed = true
+	level3.queue_free()
+	await _tick(2)
+
+	# --- Pure spectate staging (no first-team figures at all): the
+	# --- designer regime keeps the authored cast — there is nothing
+	# --- on the player side to click.
+	var level4 := _build_level(true, false)
+	add_child(level4)
+	SpawnRegime.apply(level4)
+	await _tick(8)
+	if level4.get_node_or_null("SpawnChooser") != null:
+		_fail("chooser appeared with no first-team figures")
+		failed = true
+	var designed := _enemies(level4)
 	for i in mini(designed.size(), 3):
 		if designed[i].position != Vector2(200.0 + 100.0 * i, 150.0):
 			_fail("designer fallback did not fill marker %d" % i)
 			failed = true
-	level3.queue_free()
+	for figure in designed:
+		if not figure.visible:
+			_fail("designer fallback hid the cast")
+			failed = true
+	level4.queue_free()
+	await _tick(2)
+
+	# --- Hot-seat rework (owner 2026-11-27, "I was able to choose
+	# --- spawn points only for the first player, but the second
+	# --- player's team teammates were placed by the computer too"):
+	# --- the owner's exact game — two HUMAN teams (the hero plus a
+	# --- staged team configured "player", Team 2's color) and one
+	# --- computer team (Team 3's color). Every human team's figures
+	# --- are hand entries; only the computer team's stay with the
+	# --- script beats.
+	GameConfig.teams = GameConfig.default_teams()
+	GameConfig.teams[0]["controller"] = "player"
+	GameConfig.teams[1]["controller"] = "player"
+	if GameConfig.team_controller(1) != "player":
+		_fail("opted-in second team is not human-played")
+		failed = true
+	var level5 := _build_level()
+	add_child(level5)
+	# Npc0 already wears Team 2's color (the second human); Npc1
+	# switches to Team 3's color so it fields the computer team.
+	var bots_figure := _enemies(level5)[1] as Node2D
+	bots_figure.set("team_color", Color(0.9, 0.3, 0.3, 1))
+	SpawnRegime.apply(level5)
+	await _tick(8)
+	var chooser5 := level5.get_node_or_null("SpawnChooser")
+	if chooser5 == null:
+		_fail("hot-seat apply(CHOOSE) added no chooser")
+		failed = true
+	else:
+		# Plan: Hero H, Npc0 H (the second human's), Npc1 S (the
+		# computer's), Mate1 H, Mate2 H — one teammate per team per
+		# round, every human team dealt to the player's hand.
+		var hot_names := ["Hero", "Npc0", "Npc1", "Mate1", "Mate2"]
+		var hot_hands := [true, true, false, true, true]
+		var plan5: Array = chooser5.entries
+		if plan5.size() != hot_names.size():
+			_fail("hot-seat chooser got %d entries, want %d"
+					% [plan5.size(), hot_names.size()])
+			failed = true
+		else:
+			for i in plan5.size():
+				var entry: Dictionary = plan5[i]
+				if str((entry["figure"] as Node).name) != hot_names[i]:
+					_fail("hot-seat entry %d is %s, want %s" % [i,
+							str((entry["figure"] as Node).name),
+							hot_names[i]])
+					failed = true
+				if bool(entry["hand"]) != hot_hands[i]:
+					_fail("hot-seat entry %d hand flag is %s" % [i,
+							str(entry["hand"])])
+					failed = true
+		# The second human's figure is placed by the PLAYER's clicks —
+		# it used to be script-placed on its authored spot.
+		if not chooser5.confirm_spot(Vector2(220.0, 80.0)):
+			_fail("hot-seat hero spot was rejected")
+			failed = true
+		if not chooser5.confirm_spot(Vector2(640.0, 80.0)):
+			_fail("the second human team's spot was rejected")
+			failed = true
+		var second := _enemies(level5)[0] as Node2D
+		if absf(second.position.y - STAND_Y) > 1.0 \
+				or absf(second.position.x - 640.0) > 1.0:
+			_fail("the second human's figure was not placed by hand (%s)"
+					% str(second.position))
+			failed = true
+		# The computer team's figure still takes its script beat on the
+		# authored spot — and the beat ignores clicks like before.
+		if chooser5.confirm_spot(Vector2(1060.0, 80.0)):
+			_fail("a click during the computer's beat placed a figure")
+			failed = true
+		await _tick(6)
+		var bot := _enemies(level5)[1] as Node2D
+		if not bot.visible or bot.position != Vector2(60, 60):
+			_fail("the computer team's figure was not script-placed (%s)"
+					% str(bot.position))
+			failed = true
+		# The rest of both human teams goes back to the players' hands.
+		if not chooser5.confirm_spot(Vector2(1060.0, 80.0)):
+			_fail("hot-seat Mate1 spot was rejected")
+			failed = true
+		if not chooser5.confirm_spot(Vector2(1400.0, 80.0)):
+			_fail("hot-seat Mate2 spot was rejected")
+			failed = true
+		await _tick(2)
+		if get_tree().paused:
+			_fail("hot-seat phase did not lift the pause")
+			failed = true
+		if level5.get_node_or_null("SpawnChooser") != null:
+			_fail("hot-seat chooser outlived the phase")
+			failed = true
+		var stood5 := 0
+		for figure in _players(level5):
+			if absf(figure.position.y - STAND_Y) < 1.0:
+				stood5 += 1
+		if stood5 != 3:
+			_fail("hot-seat: only %d/3 player figures stand" % stood5)
+			failed = true
+	level5.queue_free()
+	await _tick(2)
 
 	# --- Restore the world the test found. ---
 	GameConfig.teams = saved_teams
 	GameConfig.spawn_regime = SpawnRegime.REGIME_DESIGNER
+	ZoomCameraScript.camera_mode = ZoomCameraScript.MODE_GLOBAL
 	get_tree().paused = false
 	if failed:
 		print("ISSUE547 ok=0")
@@ -208,10 +508,10 @@ func _tick(frames: int) -> void:
 
 
 ## A synthetic level: the shared indestructible-floor script (a real
-## gravity source, real collision), a 3-figure hero team staged in one
-## authored cluster and two enemies, plus (optionally) three
-## "spawn_points" markers for the designer-fallback check.
-func _build_level(with_markers := false) -> Node2D:
+## gravity source, real collision), optionally a 3-figure hero team
+## staged in one authored cluster and two enemies, plus (optionally)
+## three "spawn_points" markers for the designer-fallback check.
+func _build_level(with_markers := false, with_players := true) -> Node2D:
 	var level := Node2D.new()
 	level.name = "TestLevel"
 	var floor := StaticBody2D.new()
@@ -234,6 +534,11 @@ func _build_level(with_markers := false) -> Node2D:
 		figure.position = Vector2(60, 60)
 		figure.add_to_group("player_team")
 		level.add_child(figure)
+	if not with_players:
+		for figure in level.get_children():
+			if figure.is_in_group("player_team"):
+				level.remove_child(figure)
+				figure.queue_free()
 	for i in 2:
 		var enemy := DummyFigure.new()
 		enemy.name = "Npc%d" % i

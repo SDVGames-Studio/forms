@@ -184,7 +184,7 @@ const HOTKEY_ACTIONS: Array[String] = [
 	"move_left", "move_right", "jump", "view_up", "view_down", "shoot",
 	"camera_switch", "switch_next", "switch_prev",
 	"weapon_1", "weapon_2", "weapon_3", "weapon_4", "weapon_5",
-	"tool_1", "tool_2", "tool_3", "tool_4",
+	"tool_1", "tool_2", "tool_3", "tool_4", "tool_5",
 ]
 
 ## Issue #252: the debug-mode switch persists in its own settings file,
@@ -221,6 +221,15 @@ const MAX_LEVEL_TEAM_MEMBERS := 64
 ## "+" spots).
 const DEFAULT_TEAM_MEMBERS := 2
 
+## Issue #394 rework v4 (owner 2026-11-28): each team carries its own
+## LEVEL member count ("level_members") — the pre-game level setup's
+## composition, fully decoupled from the team customization menu's
+## roster ("names"). Team-menu edits never grow or shrink a level's
+## team, and the level setup's extras ("mateK") never appear in the
+## team menu. 0 = unset; the level setup derives it once from the
+## roster size and persists it.
+const LEVEL_MEMBERS_KEY := "level_members"
+
 ## Issue #524: the languages a team may speak — picked per team in the
 ## team menu; that team's teammates' spoken lines (CharacterLines)
 ## follow it.
@@ -254,6 +263,7 @@ static func default_teams() -> Array:
 			"skill": ai_skill, "friendly_fire": ai_friendly_fire,
 			"language": DEFAULT_LANGUAGE,
 			"controller": "computer",
+			"level_members": DEFAULT_TEAM_MEMBERS,
 		},
 		{
 			"label": "Team 2", "color": Color(0.75, 0.2, 0.45, 1),
@@ -262,6 +272,7 @@ static func default_teams() -> Array:
 			"skill": ai_skill, "friendly_fire": ai_friendly_fire,
 			"language": DEFAULT_LANGUAGE,
 			"controller": "computer",
+			"level_members": DEFAULT_TEAM_MEMBERS,
 		},
 		{
 			"label": "Team 3", "color": Color(0.9, 0.3, 0.3, 1),
@@ -270,6 +281,7 @@ static func default_teams() -> Array:
 			"skill": ai_skill, "friendly_fire": ai_friendly_fire,
 			"language": "Russian",
 			"controller": "computer",
+			"level_members": DEFAULT_TEAM_MEMBERS,
 		},
 	]
 
@@ -425,8 +437,34 @@ static func _sanitize_teams(raw: Array) -> Array:
 			"friendly_fire": clampi(int(team.get("friendly_fire", 0)), 0, 10),
 			"language": _valid_language(str(team.get("language", DEFAULT_LANGUAGE))),
 			"controller": controller,
+			# Issue #394 rework v4: the level setup's own member count rides
+			# with the team (0 = unset; the level setup derives it once).
+			"level_members": clampi(int(team.get(LEVEL_MEMBERS_KEY, 0)),
+					0, MAX_LEVEL_TEAM_MEMBERS),
 		})
 	return out.slice(0, MAX_TEAMS) if not out.is_empty() else default_teams()
+
+
+## Issue #394 rework v4 (owner 2026-11-28): the member names one team
+## fields in a level started from the level setup. The team menu's
+## ROSTER fills first ("if there are N teammates in my team, they
+## should be chosen first if I add N teammates in the level setup");
+## every member past the roster end is a generic "mateK" extra that
+## never appears in the team customization menu. An unset count (0)
+## falls back to the roster size.
+static func resolve_level_names(team: Dictionary) -> Array[String]:
+	var roster: Array = team.get("names", [])
+	var count: int = int(team.get(LEVEL_MEMBERS_KEY, 0))
+	if count <= 0:
+		count = maxi(1, roster.size())
+	count = clampi(count, 1, MAX_LEVEL_TEAM_MEMBERS)
+	var names: Array[String] = []
+	for i in count:
+		if i < roster.size():
+			names.append(str(roster[i]))
+		else:
+			names.append("mate%d" % (i - roster.size() + 1))
+	return names
 
 
 ## Issue #169: load the saved team customisation (if any) into these
@@ -752,11 +790,114 @@ static func apply(level: Node) -> void:
 	if menu_driven:
 		_reconcile_menu_team_sizes(level)
 	# Issue #617 rework v2: the classic counts are ONE-SHOT level-start
-	# parameters — consume them so the next level (a chained next_scene
-	# in the same session) falls back to the configured defaults instead
-	# of replaying a stale count.
+	# parameters — consume them so a later level started in the same
+	# session (issue #701 removed the authored next_scene chain, but any
+	# later start must still be safe) falls back to the configured
+	# defaults instead of replaying a stale count.
 	team_size = 0
 	enemy_count = 0
+	# Issue #688: runtime BotController injection — every computer-played
+	# figure receives its RL policy controller for native ncnn inference
+	# (the production deploy path; authored training/eval scenes manage
+	# their own agents and are skipped).
+	_inject_rl_bots(level)
+
+
+## Issue #688: paths of the deployed ncnn policy — retrained on this
+## controller's 54-float observation, heads emitted alphabetically with
+## the argmax baked into the graph (see ActionDecode's compact layout) —
+## plus its VecNormalize sidecar: without the stats the net would read
+## raw, unnormalized floats.
+const RL_MODEL_PARAM := "res://models/policy.ncnn.param"
+const RL_MODEL_BIN := "res://models/policy.ncnn.bin"
+const RL_OBS_NORM_STATS := "res://models/vecnormalize_stats.json"
+
+
+## Issue #688: give every computer-played figure of the level its RL
+## brain — a BotController created in code (the editor's Inspector is
+## bypassed for dynamically spawned characters), pinned to the figure
+## and configured for native ncnn inference, plus ONE NcnnSync in
+## NCNN_INFERENCE mode to step the agents without any Python server.
+## Human-played teams keep their input brain and get no controller.
+static func _inject_rl_bots(level: Node) -> void:
+	# Authored RL scenes (training, eval, the inference demo) instance
+	# their levels UNDER an NcnnSync and manage the agent set themselves
+	# — injecting here would change the training handshake's agent count
+	# and fight the authored controllers. Any level under a sync is left
+	# alone.
+	var ancestor := level.get_parent()
+	while ancestor != null:
+		if ancestor is NcnnSync:
+			return
+		ancestor = ancestor.get_parent()
+	var tree := level.get_tree()
+	if tree == null:
+		return
+	var injected := 0
+	for group in ["player_team", "enemy_team"]:
+		for figure in tree.get_nodes_in_group(group):
+			if figure == null or not (figure is Node2D) \
+					or figure.is_queued_for_deletion() \
+					or not level.is_ancestor_of(figure):
+				continue
+			# Only computer-played SCRIPTED figures (Npc.gd brains) are
+			# policy candidates — a human figure keeps its input brain.
+			if not figure.has_method("_shoot"):
+				continue
+			var controller := "computer"
+			if figure.is_in_group("player_team"):
+				controller = team_controller(0)
+			elif figure.get("team_color") is Color:
+				controller = team_controller_for_color(
+						figure.get("team_color"))
+			if controller != "computer":
+				continue
+			if _attach_rl_bot(figure):
+				injected += 1
+	if injected == 0:
+		return
+	# One sync drives every injected controller: NCNN_INFERENCE steps
+	# the agents natively each action_repeat physics frames. Added AFTER
+	# the bots so its deferred AGENT-group scan finds them all.
+	var sync: NcnnSync = load("res://addons/godot_native_rl/sync.gd").new()
+	sync.name = "NcnnSync"
+	sync.control_mode = NcnnSync.ControlModes.NCNN_INFERENCE
+	level.add_child(sync)
+	DebugInfo.log("RL policy drives %d figures (ncnn inference)" % injected)
+
+
+## Issue #688: attach one BotController to a computer figure and pin it
+## there. The deploy properties are set BEFORE the controller enters the
+## tree — its _ready loads the ncnn runner from these paths; the figure
+## link is the controller's own relative path to its parent figure.
+## Returns false when the deployed policy failed to load — the figure
+## then keeps its scripted AI (a level must stay playable without the
+## net, e.g. a broken or missing models/ pair).
+static func _attach_rl_bot(figure: Node) -> bool:
+	var bot = load("res://scripts/BotController.gd").new()
+	bot.name = "RLBot"
+	bot.control_mode = bot.ControlModes.NCNN_INFERENCE
+	bot.model_param_path = RL_MODEL_PARAM
+	bot.model_bin_path = RL_MODEL_BIN
+	bot.obs_norm_stats_path = RL_OBS_NORM_STATS
+	# A production match ENDS on its win — no framework auto reset may
+	# revive the field or replay the level (BotController.auto_reset).
+	bot.auto_reset = false
+	figure.add_child(bot)
+	var runner = bot.get("_ncnn_runner")
+	if runner == null or not runner.is_model_loaded():
+		# The policy did not load (missing files, an unloadable graph) —
+		# drop the controller and keep the scripted brain: an RL controller
+		# without a net would only idle every turn away.
+		bot.queue_free()
+		return false
+	bot.figure_path = bot.get_path_to(figure)
+	figure.set("rl_controlled", true)
+	# The controller must never outlive its figure: once the figure is
+	# freed, the controller's fallback resolution would latch onto (and
+	# double-drive) a neighbour's figure.
+	figure.tree_exited.connect(bot.queue_free)
+	return true
 
 
 ## Issue #613 ("rework all levels"): the campaign scenes no longer
@@ -849,7 +990,7 @@ static func _ensure_shared_camera(level: Node) -> void:
 		return
 	# Issue #617 rework v2: only a camera INSIDE THIS LEVEL counts — a
 	# dying previous level's camera (freed with queue_free, still alive
-	# in the group until the frame ends — e.g. a chained next_scene
+	# in the group until the frame ends — e.g. any pending scene
 	# transition) must not suppress the new level's own shared camera.
 	for camera in tree.get_nodes_in_group("player_camera"):
 		if is_instance_valid(camera) \

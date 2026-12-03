@@ -8,10 +8,20 @@ extends Control
 ## - The members are shown in a visual window exactly as they look in the
 ##   game (shape figure + team color + name). The leftmost member is the
 ##   first in the team; clicking a figure offers to DELETE that member;
-##   the + button to the right of the rightmost member adds a new one;
-##   clicking a member's name edits it in place.
+##   clicking a member's name edits it in place. Issue #394 rework v3
+##   (owner 2026-11-26): the < > arrows sit LEFT and RIGHT of the
+##   character strip and scroll it once the team outgrows the row, and
+##   the + card is PINNED right of the strip — the same size as a member
+##   card and always present, so adding a teammate never depends on
+##   where the row is scrolled.
 ## - The shape picker is graphical: one little figure per shape.
 ## - "Save" persists the whole set to user://team.cfg (GameConfig.teams).
+##
+## Issue #394 rework v4 (owner 2026-11-28): the roster edited here is
+## fully DECOUPLED from the level setup's team composition — the
+## roster members are chosen first when a level fields a team, and
+## level extras ("mateK") never appear here. Roster edits never touch
+## a team's "level_members" count and vice versa.
 ##
 ## Owner rework (issue #208): there is NO "Player Team"/"Enemies" concept —
 ## the teams are just an ordered set with neutral names; in the game the
@@ -23,6 +33,22 @@ extends Control
 ## The default set of teams mirrors the teams that are in the levels.
 
 const SHAPES: Array[String] = ["square", "circle", "triangle", "star", "ellipse"]
+
+## Issue #394 rework v3 (owner 2026-11-26): the pinned + card appends
+## teammates up to GameConfig.MAX_LEVEL_TEAM_MEMBERS — the same bound
+## the level-config grid edits (#537) and the team sanitizer keep, so
+## the team menu, the level menu and the persisted team.cfg agree.
+## GameConfig.MAX_TEAM_MEMBERS (3) stays untouched: it pins the staged
+## trio the authored levels field and the RL action space
+## (tests/test_issue422.gd).
+
+## Issue #394 rework: plate metrics shared by the member cards and the
+## "+" card so both plates look exactly the same, and one plate-width
+## scroll step for the < > arrows.
+const PLATE_SQUARE := Vector2(80, 80)
+const PLATE_NAME := Vector2(80, 34)
+const PLATE_FIGURE := Vector2(56, 56)
+const ROW_SEPARATION := 8
 
 ## Palette for new teams — the first two slots match the two teams the
 ## levels are authored with (player yellow, NPC pink).
@@ -53,6 +79,15 @@ var in_game := false
 ## French/Arabic) — the team's teammates' spoken lines follow it.
 @onready var _language: OptionButton = %LanguageSelect
 @onready var _members_row: HBoxContainer = %MembersRow
+## Issue #394 rework: the members row sits in a horizontal scroller
+## driven by the < > arrows (the scrollbar itself stays hidden).
+@onready var _members_scroll: ScrollContainer = %MembersScroll
+@onready var _scroll_left: Button = %ScrollLeft
+@onready var _scroll_right: Button = %ScrollRight
+## Issue #394 rework v3: the + card is PINNED right of the scroller —
+## it never scrolls away, so "add a teammate" is always on screen.
+@onready var _plus_button: Button = %PlusButton
+@onready var _plus_name_slot: Control = %PlusNameSlot
 @onready var _skill: HSlider = %SkillSlider
 @onready var _friendly_fire: HSlider = %FriendlyFireSlider
 @onready var _save_button: Button = %SaveButton
@@ -75,6 +110,13 @@ var _pending_member := -1
 func _ready() -> void:
 	# Main-menu spec §9 (M4 hardening): adapt to the viewport width.
 	MenuAdapt.apply(self)
+
+	# Issue #648: footer version tracks application/config/version
+	# (single source of truth with the main menu footer).
+	var version_label := get_node_or_null("Footer/VersionLabel") as Label
+	if version_label != null:
+		version_label.text = "v%s" % ProjectSettings.get_setting(
+			"application/config/version", "0.0.0")
 	# Issue #304 (rework, #348 template): when opened on top of the in-game
 	# settings overlay the game stays visible behind the shared shadow dim
 	# — the same dim the pause panel casts — instead of the standalone
@@ -103,6 +145,23 @@ func _ready() -> void:
 	_back_button.pressed.connect(_on_back_pressed)
 	_delete_dialog.confirmed.connect(_on_delete_confirmed)
 	_build_shape_picker()
+	# Issue #394 rework: the < > arrows scroll the members row; the
+	# arrows re-evaluate whenever the row or its viewport resizes.
+	_scroll_left.pressed.connect(func() -> void: _scroll_members(-1))
+	_scroll_right.pressed.connect(func() -> void: _scroll_members(1))
+	# Issue #394 rework v3 (owner 2026-11-26): the arrows flank the
+	# character strip and share the character square's height, hugging
+	# the strip's top edge where the squares sit.
+	_scroll_left.custom_minimum_size = Vector2(36, PLATE_SQUARE.y)
+	_scroll_right.custom_minimum_size = Vector2(36, PLATE_SQUARE.y)
+	# The pinned + card appends a teammate from wherever the row is.
+	_plus_button.custom_minimum_size = PLATE_SQUARE
+	_plus_button.pressed.connect(_on_add_member)
+	_members_scroll.resized.connect(_update_scroll_arrows)
+	_members_row.resized.connect(_update_scroll_arrows)
+	# The scrollbar's max/page retune AFTER the resize (and silently) —
+	# its `changed` signal is what actually announces a new overflow.
+	_members_scroll.get_h_scroll_bar().changed.connect(_update_scroll_arrows)
 	_refresh_all()
 
 
@@ -201,6 +260,10 @@ func _on_add_team_pressed() -> void:
 		"skill": 5,
 		"friendly_fire": 0,
 		"language": GameConfig.DEFAULT_LANGUAGE,
+		# Issue #394 rework v4: a fresh team's LEVEL member count starts
+		# at the default squad size — the level setup edits it separately
+		# (the roster and the level composition stay decoupled).
+		"level_members": GameConfig.DEFAULT_TEAM_MEMBERS,
 	})
 	_selected = GameConfig.teams.size() - 1
 	_refresh_all()
@@ -226,7 +289,10 @@ func _build_shape_picker() -> void:
 		button.pressed.connect(func() -> void: _on_shape_picked(picked))
 		var visual: Control = load("res://scripts/ModularCharacterVisual.gd").new()
 		visual.size = Vector2(56, 56)
-		visual.set_anchors_preset(Control.PRESET_CENTER)
+		# Issue #394: anchors-only centering kept the stale offsets, so the
+		# figure's top-left sat on the button's center and spilled out of
+		# the square. KEEP_SIZE recenters while preserving the figure size.
+		visual.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_KEEP_SIZE)
 		visual.set_team_look(Color(0.9, 0.9, 0.95), shape)
 		visual.set_expression("neutral")
 		button.add_child(visual)
@@ -244,23 +310,31 @@ func _on_shape_picked(shape: String) -> void:
 # ---------------------------------------------------------------- members --
 
 ## The visual members window: one card per member — the game figure on a
-## clickable button (click = offer to delete) plus the editable name —
-## and a + button right of the rightmost member.
+## clickable button (click = offer to delete) plus the editable name.
+## The row lives in a horizontal scroller driven by the < > arrows (one
+## plate-width step per press); the + card that appends a teammate is
+## NOT part of the scroller — it stays on screen at the strip's right
+## end whatever the scroll position (issue #394 rework v3).
 func _rebuild_members() -> void:
 	_clear_children(_members_row)
 	var team := _team()
 	var names: Array = team["names"]
+	## The + card's name slot must match the members' LineEdit footprint
+	## (the theme may demand more height than PLATE_NAME).
+	var name_min_height := PLATE_NAME.y
 	for i in names.size():
 		var card := VBoxContainer.new()
 		card.alignment = BoxContainer.ALIGNMENT_CENTER
-		card.add_theme_constant_override("separation", 6)
+		card.add_theme_constant_override("separation", 4)
 		var figure := Button.new()
-		figure.custom_minimum_size = Vector2(100, 100)
+		figure.custom_minimum_size = PLATE_SQUARE
 		figure.tooltip_text = "Click to remove this member" \
 				if names.size() > 1 else "A team keeps at least one member"
 		var visual: Control = load("res://scripts/ModularCharacterVisual.gd").new()
-		visual.size = Vector2(72, 72)
-		visual.set_anchors_preset(Control.PRESET_CENTER)
+		visual.size = PLATE_FIGURE
+		# Issue #394: center the figure inside its square button (see the
+		# shape-picker note above for why KEEP_SIZE is required).
+		visual.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_KEEP_SIZE)
 		# Issue #560: the card shows the REAL in-game figure — team color,
 		# team silhouette and this member's resting personality (the same
 		# member index the gameplay figures pass to apply_team_look).
@@ -272,21 +346,60 @@ func _rebuild_members() -> void:
 		name_edit.text = str(names[i])
 		name_edit.max_length = 16
 		name_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
-		name_edit.custom_minimum_size = Vector2(150, 40)
-		name_edit.add_theme_font_size_override("font_size", 20)
+		name_edit.custom_minimum_size = PLATE_NAME
+		name_edit.add_theme_font_size_override("font_size", 14)
+		name_min_height = maxi(name_min_height,
+				name_edit.get_combined_minimum_size().y)
 		name_edit.text_changed.connect(
 			func(text: String) -> void: _team()["names"][index] = text)
 		card.add_child(figure)
 		card.add_child(name_edit)
 		_members_row.add_child(card)
-	if names.size() < GameConfig.MAX_TEAM_MEMBERS:
-		var plus := Button.new()
-		plus.text = "+"
-		plus.tooltip_text = "Add a member"
-		plus.custom_minimum_size = Vector2(100, 100)
-		plus.add_theme_font_size_override("font_size", 40)
-		plus.pressed.connect(_on_add_member)
-		_members_row.add_child(plus)
+	# Issue #394 rework v3: the pinned + plate always shows — it only
+	# gives up at the game's hard member bound — and its name-slot
+	# footprint matches the members' LineEdit height so the plates row
+	# up evenly.
+	var full := names.size() >= GameConfig.MAX_LEVEL_TEAM_MEMBERS
+	_plus_button.disabled = full
+	if full:
+		_plus_button.tooltip_text = "Team is full (%d members)" \
+				% GameConfig.MAX_LEVEL_TEAM_MEMBERS
+	else:
+		_plus_button.tooltip_text = "Add a member"
+	_plus_name_slot.custom_minimum_size = Vector2(PLATE_NAME.x, name_min_height)
+	# Issue #394 rework v3: a rebuilt row starts at its LEFT end — the
+	# leftmost member is the team's first, so a team switch (or a delete)
+	# must not keep the previous view's stale scroll offset.
+	_members_scroll.scroll_horizontal = 0
+	_update_scroll_arrows.call_deferred()
+
+## Issue #394 rework: one arrow click scrolls the row by one plate
+## (plate width + row separation) so the next hidden card slides in.
+## The scrollbar's max_value is the CONTENT width — the scrollable
+## range is max_value - page (the viewport width).
+func _scroll_members(direction: int) -> void:
+	var max_scroll := _max_row_scroll()
+	var step := PLATE_SQUARE.x + ROW_SEPARATION
+	_members_scroll.scroll_horizontal = int(clampf(
+			_members_scroll.scroll_horizontal + direction * step, 0.0,
+			float(max_scroll)))
+	_update_scroll_arrows()
+
+## The farthest the members row can scroll (0 when it all fits).
+func _max_row_scroll() -> int:
+	var bar := _members_scroll.get_h_scroll_bar()
+	return maxi(0, int(round(bar.max_value - bar.page)))
+
+## Issue #394 rework: < disables at the row's left edge, > at its right
+## edge (and both while the whole team is visible — nothing overflows).
+func _update_scroll_arrows() -> void:
+	if not is_instance_valid(_members_scroll):
+		return
+	var max_scroll := _max_row_scroll()
+	_scroll_left.disabled = max_scroll <= 0 \
+			or _members_scroll.scroll_horizontal <= 0
+	_scroll_right.disabled = max_scroll <= 0 \
+			or _members_scroll.scroll_horizontal >= max_scroll
 
 
 ## Clicking a member's figure asks for confirmation, then deletes it.
@@ -311,10 +424,21 @@ func _on_delete_confirmed() -> void:
 
 func _on_add_member() -> void:
 	var names: Array = _team()["names"]
-	if names.size() >= GameConfig.MAX_TEAM_MEMBERS:
+	# Issue #394 rework v3: the menu follows the game's hard member
+	# bound the level-config grid and the sanitizer also keep.
+	if names.size() >= GameConfig.MAX_LEVEL_TEAM_MEMBERS:
 		return
 	names.append("Member %d" % (names.size() + 1))
 	_rebuild_members()
+	# Issue #394: keep the fresh member in sight — the row scrolls to its
+	# right end so the new plate (and its name field) is on screen.
+	_scroll_to_end.call_deferred()
+
+## Issue #394: jump the members row to its right end (after adding a
+## member the tail is the interesting part).
+func _scroll_to_end() -> void:
+	_members_scroll.scroll_horizontal = _max_row_scroll()
+	_update_scroll_arrows()
 
 
 # ------------------------------------------------------------------- save --

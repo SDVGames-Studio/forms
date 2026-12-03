@@ -36,7 +36,11 @@ extends RigidBody2D
 ##             and disappears. A settling watchdog forces the spin even
 ##             if the saw never rests (endless slide), so a turn can
 ##             never hang waiting for it.
-## Visuals are plain rectangles built in code — no assets.
+## Visuals are plain rectangles built in code — no assets, EXCEPT the
+## grenade and the mine since issue #719 (roadmap part 4a): both draw
+## their cartoon sprite from the WeaponVisuals registry (in flight and
+## at rest), a Sprite2D child of the visual rect that inherits the
+## #717 launch stretch and tumble; everything else stays code-drawn.
 
 enum Kind { ROCKET, GRENADE, ROCK, MINE, SAW }
 
@@ -80,6 +84,17 @@ const SAW_CUT_RADIUS := 40.0
 const SAW_CUT_DPS := 20.0
 ## The blade's visual spin rate (rad/s) — cosmetic only.
 const SAW_SPIN_VISUAL := 14.0
+## Issue #722 (part 4d): the grind feedback palette — steel sparks in
+## the saw's own family (the same colors as the WeaponVisuals "flash"
+## entry of the held style), fed to CartoonBlast.pop_hit.
+const SAW_SPARK := {
+	"inner": Color(0.72, 0.78, 0.90, 1),
+	"core": Color(0.97, 0.98, 1.0, 1),
+}
+## Issue #722 (part 4d): minimum seconds between grind hit stars — the
+## 20 DPS streams whole-number chunks every ~0.05 s, a star each would
+## strobe.
+const SAW_STAR_INTERVAL := 0.3
 ## Safety net: a saw that never comes to rest still starts spinning
 ## after this many seconds (and the spin itself always ends after
 ## SAW_SPIN_TIME), so the turn handover can never get stuck on it.
@@ -111,6 +126,10 @@ const ROCK_CHAR_CLEAR := 1.3 * 64.0
 ## Issue #216: grenade acceleration matches the figures (Stats.GRAVITY).
 const Stats := preload("res://scripts/CharacterStats.gd")
 const GRAVITY := Stats.GRAVITY
+## Issue #719 (roadmap part 4a): the cartoon sprites of the grenade and
+## the mine — held, thrown and placed — come from the WeaponVisuals
+## registry (one table for the whole arsenal).
+const WeaponVisuals := preload("res://scripts/WeaponVisuals.gd")
 
 ## Issue #475 (godot-sound-work skill): the blast/crumble sounds —
 ## preloaded once, never loaded per blast at runtime. Issue #495 adds
@@ -155,6 +174,14 @@ var _fuse_left := 0.0
 ## Issue #281: current mine health (MINE_HP while intact).
 var _hp := 0
 var _visual: ColorRect = null
+## Issue #719 (part 4a): the cartoon Sprite2D riding the visual rect of
+## the grenade/mine (null for every other kind). A CHILD of the rect at
+## its pivot/centre, so it inherits the rect's launch-stretch scale,
+## tumble rotation and every transform the #717 code animates — no
+## second animation path. The rect's fill turns transparent for these
+## kinds: the sprite IS the visible body (the physics rect stays
+## untouched).
+var _visual_sprite: Sprite2D = null
 ## Issue #368: the armed mine's red warning light (null while dormant).
 var _mine_light: ShotLight = null
 ## Issue #570: saw state — spinning flag, seconds left, the per-figure
@@ -165,6 +192,13 @@ var _saw_spin_left := 0.0
 var _saw_cut_acc: Dictionary = {}
 var _saw_blade: Polygon2D = null
 var _saw_player: AudioStreamPlayer = null
+## Issue #722 (part 4d): grind hit-star cooldown (see SAW_SPARK).
+var _saw_star_cd := 0.0
+## Issue #680 part 3b (#717): the grenade's tumble direction — set from
+## the launch velocity at spawn (+1 rolls forward when flying right,
+## -1 when flying left); the rate itself scales with live speed in
+## _physics_process.
+var _tumble_dir := 1.0
 
 
 func setup(p_kind: int, p_velocity: Vector2, p_damage: int, p_lifetime: float,
@@ -202,6 +236,19 @@ func _ready() -> void:
 	linear_velocity = launch_velocity
 	contact_monitor = true
 	max_contacts_reported = 4
+	# Issue #727: continuous collision detection. A lobbed grenade/mine
+	# clears 20+ px per physics step (550 px/s launch speed, 1200 gravity
+	# after a long fall), while carved destructible ground splits into
+	# pieces as thin as 2 px (DestructibleGround.MIN_PIECE) — a discrete
+	# step can jump clean across such a strip and leave the projectile
+	# INSIDE or BELOW the ground. Godot 4.7's speculative contacts catch
+	# much of that already; CCD (shape casting) makes it a guarantee for
+	# the whole flight, rotation included. The ROCKET stays discrete: it
+	# detonates on any reported contact (body_entered), and CCD's
+	# speculative contacts could fire that mid-air while the rocket
+	# merely skims a surface.
+	continuous_cd = RigidBody2D.CCDMode.CCD_MODE_CAST_SHAPE \
+			if kind != Kind.ROCKET else RigidBody2D.CCDMode.CCD_MODE_DISABLED
 	body_entered.connect(_on_body_entered)
 
 	var shape := CollisionShape2D.new()
@@ -218,6 +265,44 @@ func _ready() -> void:
 	visual.color = _color
 	add_child(visual)
 	_visual = visual
+	# Issue #719 (roadmap part 4a): the grenade and the mine draw their
+	# cartoon SPRITE (registry data: WeaponVisuals.PROJECTILE_SPRITES)
+	# through a Sprite2D child of the rect, placed at the rect's pivot
+	# (its centre) so it inherits the launch stretch and tumble below.
+	# The rect's fill goes transparent: the sprite is the visible body.
+	# Physics shape, spawn, velocities, bounces — frozen (#680).
+	var sprite_style := WeaponVisuals.projectile_sprite(_sprite_key())
+	if not sprite_style.is_empty():
+		_visual.color = Color(1.0, 1.0, 1.0, 0.0)
+		var spr := Sprite2D.new()
+		var tex: Texture2D = sprite_style["texture"]
+		spr.texture = tex
+		var draw_size: Vector2 = sprite_style["size"]
+		spr.scale = draw_size / Vector2(
+				tex.get_width(), tex.get_height())
+		spr.position = _size / 2.0
+		_visual.add_child(spr)
+		_visual_sprite = spr
+
+	# Issue #680 part 3b (#717): LAUNCH character on the VISUAL only —
+	# the rocket stretches along its launch velocity leaving the tube,
+	# the grenade pops out of the hand small and eases to full size
+	# (data: ProjectileTrail.STYLES). The physics shape below this
+	# rect is exactly what it always was — spawn, velocity and bounces
+	# untouched. The scale is set DIRECTLY at spawn so the very first
+	# rendered frame is the stretch peak (a .from() tween can step past
+	# it on a slow frame).
+	_visual.pivot_offset = _size / 2.0
+	if kind == Kind.ROCKET or kind == Kind.GRENADE:
+		# The rocket is born already pointing along its launch vector;
+		# the round grenade keeps its upright start and tumbles instead.
+		if kind == Kind.ROCKET:
+			_visual.rotation = launch_velocity.angle()
+		_visual.scale = ProjectileTrail.launch_stretch(_trail_key())
+		var tween := _visual.create_tween()
+		tween.tween_property(_visual, "scale", Vector2.ONE,
+				ProjectileTrail.launch_stretch_time(_trail_key()))
+		_tumble_dir = 1.0 if launch_velocity.x >= 0.0 else -1.0
 
 	# Issue #368: lighting effect — the rocket's exhaust flickers bright
 	# orange, the grenade glows green; the thrown mine stays dark until
@@ -229,6 +314,14 @@ func _ready() -> void:
 		Kind.GRENADE:
 			add_child(ShotLight.create(
 				Color(0.4, 0.9, 0.4), 90.0, 1.6))
+
+	# Issue #680 part 3b (#717): the rocket drags a cartoon SMOKE TRAIL
+	# (data: ProjectileTrail.STYLES). Puffs are world-space children of
+	# the level, stamped behind the gameplay layer, so the stream stays
+	# where the flight was even after the blast and fades out on its
+	# own — the follower frees itself together with this body.
+	if kind == Kind.ROCKET:
+		ProjectileTrail.follow(get_parent(), self, _trail_key())
 
 	# Issue #246: the mine has NO fuse timer — it only explodes after a
 	# character stepped near it. While it flies it counts as a live
@@ -283,6 +376,21 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	# Issue #680 part 3b (#717): in-flight VISUAL character, applied to
+	# the ColorRect child ONLY — the rigid body's own rotation, angular
+	# velocity and bounces are exactly what the engine says they are.
+	# The rocket's drawn body tracks its flight direction (it arcs under
+	# level gravity, issue #245); the grenade tumbles while it moves, the
+	# rate scaling with live speed so a resting grenade stops rolling.
+	if _visual != null and kind == Kind.ROCKET \
+				and linear_velocity.length() > 20.0:
+		_visual.rotation = linear_velocity.angle()
+	elif _visual != null and kind == Kind.GRENADE:
+		var rate := ProjectileTrail.tumble_rate(_trail_key())
+		if rate > 0.0:
+			_visual.rotation += rate * delta \
+					* clampf(linear_velocity.length() / 400.0, 0.0, 1.0) \
+					* _tumble_dir
 	# Issue #246: the mine's state machine. Everything else is physics
 	# handled by the engine plus the level gravity in _integrate_forces.
 	if kind == Kind.SAW:
@@ -322,9 +430,16 @@ func _physics_process(delta: float) -> void:
 	else:
 		# Armed: blink red while the fuse counts down, then explode.
 		_fuse_left -= delta
-		if _visual != null:
-				_visual.color = Color(1.0, 0.15, 0.1, 1) \
-					if fmod(_fuse_left, 0.25) < 0.125 else _color
+		# Issue #719 (part 4a): the blink paints the SPRITE modulate for
+		# the textured kinds (their rect fill is transparent) and the
+		# rect fill for the plain ones — same red, same cadence.
+		var blink_on: bool = fmod(_fuse_left, 0.25) < 0.125
+		if _visual_sprite != null:
+			_visual_sprite.modulate = Color(1.0, 0.15, 0.1, 1) \
+					if blink_on else Color.WHITE
+		elif _visual != null:
+			_visual.color = Color(1.0, 0.15, 0.1, 1) \
+					if blink_on else _color
 		if _mine_light != null and is_instance_valid(_mine_light):
 				_mine_light.energy = 2.2 \
 					if fmod(_fuse_left, 0.25) < 0.125 else 0.5
@@ -361,6 +476,7 @@ func _tick_saw(delta: float) -> void:
 			_start_saw_spin()
 		return
 	_saw_spin_left -= delta
+	_saw_star_cd = maxf(0.0, _saw_star_cd - delta)
 	if _saw_blade != null:
 		_saw_blade.rotation += SAW_SPIN_VISUAL * delta
 	for group in ["player_team", "enemy_team"]:
@@ -392,6 +508,15 @@ func _tick_saw(delta: float) -> void:
 				if acc >= 1.0:
 					body.take_damage(int(acc))
 					acc -= floorf(acc)
+					# Issue #722 (part 4d): grind feedback — a throttled 3c
+					# hit star where the blade meets the ground figure, in
+					# the saw's steel-spark family. Purely visual — no
+					# gameplay calculation reads it.
+					if _saw_star_cd <= 0.0 and get_parent() != null:
+						CartoonBlast.pop_hit(get_parent(),
+								body.global_position \
+								+ to_blade.normalized() * 8.0, 0.8, SAW_SPARK)
+						_saw_star_cd = SAW_STAR_INTERVAL
 				_saw_cut_acc[body] = acc
 	if _saw_spin_left <= 0.0:
 		_end_saw_spin()
@@ -446,6 +571,48 @@ func _on_mine_watchdog() -> void:
 		_settle()
 
 
+## Issue #680 part 3b (#717): the ProjectileTrail STYLES key for this
+## kind (kinds without a launch/trail entry answer "" — no effect).
+func _trail_key() -> String:
+	match kind:
+		Kind.ROCKET:
+			return "rocket"
+		Kind.GRENADE:
+			return "grenade"
+	return ""
+
+
+## Issue #719 (roadmap part 4a): the WeaponVisuals projectile-sprite key
+## for this kind ("" for the kinds that keep their code-drawn visual).
+func _sprite_key() -> String:
+	match kind:
+		Kind.GRENADE:
+			return "grenade"
+		Kind.MINE:
+			return "mine"
+	return ""
+
+
+## Issue #719 (roadmap part 4a): one soft dust puff where the grenade or
+## the mine touches down — the 3b trail's Puff component (world-space,
+## self-animating, drawn behind the gameplay layer by its own z_index)
+## with an earthy tint. Purely visual.
+func _pop_dust() -> void:
+	var parent := get_parent()
+	if parent == null:
+		return
+	var puff := ProjectileTrail.Puff.new()
+	puff.radius = 5.0
+	puff.life = 0.4
+	puff.grow = 1.7
+	puff.alpha = 0.5
+	puff.fill = Color(0.76, 0.68, 0.55, 0.5)
+	puff.highlight = Color(0.93, 0.89, 0.80, 0.42)
+	parent.add_child(puff)
+	puff.global_position = global_position
+	puff._animate()
+
+
 func _integrate_forces(state: PhysicsDirectBodyState2D) -> void:
 	# Issue #216: the grenade (and the rock, issue #227) obeys the level's
 	# gravity — terrain sources first, then the center-line rule, then the
@@ -470,6 +637,14 @@ func _on_body_entered(body: Node2D) -> void:
 	# Issue #57: never interact with the character that fired us.
 	if body == shooter:
 		return
+	# Issue #719 (roadmap part 4a): the grenade's landing bounce and the
+	# mine's placement pop a small soft DUST puff — the 3b smoke
+	# component (ProjectileTrail.Puff) tinted earthy, one per touch while
+	# the body still flies fast enough to read as a landing. Visual only;
+	# the physics bounce itself is untouched.
+	if (kind == Kind.GRENADE or kind == Kind.MINE) and not _settled \
+			and linear_velocity.length() > 60.0:
+		_pop_dust()
 	# Issue #246: the mine ignores contact — it only wakes through its
 	# proximity trigger in _physics_process.
 	if kind == Kind.ROCKET:
@@ -495,6 +670,19 @@ func _explode() -> void:
 	if _exploded:
 		return
 	_exploded = true
+	# Issue #686: contact detonation fires inside the physics callback
+	# (body_entered, while the space is still flushing queries). Carving
+	# ground there adds collision shapes to physics bodies mid-flush,
+	# which Godot rejects with "Can't change this state while flushing
+	# queries" (body_set_shape_as_one_way_collision). The actual
+	# detonation runs one deferred step later, outside the flush — fuse
+	# timers and chain reactions ride the same safety. `_exploded` is
+	# set SYNCHRONOUSLY so re-entry within the same physics step is
+	# ignored exactly as before.
+	_explode_now.call_deferred()
+
+
+func _explode_now() -> void:
 	# Issue #495: a mine detonated mid-fuse (damaged by another blast)
 	# must not stack its timer beep on the detonation — stop it first.
 	if _timer_player != null and _timer_player.playing:
@@ -548,6 +736,12 @@ func _explode() -> void:
 	if get_parent() != null:
 		ShotLight.flash(get_parent(), global_position,
 			Color(1.0, 0.8, 0.4), maxf(blast_radius, 60.0) * 1.6, 3.0, 0.4)
+	# Issue #718 (roadmap part 3c): the cartoon fireball on top of the
+	# glow and the radius ring below — same shared component the legacy
+	# Projectile uses, so every explosion in the game pops the same
+	# blast (the rock crumble above keeps its own brown ring: no fire).
+	if blast_radius > 0.0 and get_parent() != null:
+		CartoonBlast.pop(get_parent(), global_position, blast_radius)
 	_spawn_blast_visual()
 	queue_free()
 

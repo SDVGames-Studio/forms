@@ -46,6 +46,8 @@ const RING_SECTORS := 24
 const MIN_ARC_SPAN := 0.005
 const MIN_BAND := 4.0
 
+const Stats := preload("res://scripts/CharacterStats.gd")
+
 @export var rect_size := Vector2(200, 60)
 
 ## Issue #376: convex polygon mode — the chunk is this authored polygon
@@ -68,12 +70,30 @@ const MIN_BAND := 4.0
 ## the picture AND its mapping (`picture_origin` / `picture_span` =
 ## the local-space rect the texture is stretched over), so craters
 ## keep showing the same, world-continuous part of the picture.
+## Issue #740: the level's ground kinds carry their OWN picture — this
+## chunk draws the destructible one, tiled at its exact size and
+## rotated as authored (a zero size keeps the stretch mapping above).
 @export var picture: Texture2D
+## Issue #740: the picture's exact TILE SIZE in pixels — one
+## repetition of the pattern (world space, so carved pieces stay
+## continuous); Vector2.ZERO stretches over the mapping instead.
+@export var picture_size := Vector2.ZERO
+## Issue #740: the tile pattern's rotation in degrees.
+@export var picture_rotation := 0.0
 var picture_origin := Vector2.ZERO
 var picture_span := Vector2.ZERO
 
 
 func _ready() -> void:
+	# Issue #598 rework: ground renders BELOW the gameplay plane —
+	# carved chunks spawn after the figures and, at a shared z, drew
+	# over them; at GROUND_Z no ground can ever cover a figure, its
+	# name, weapon or HP (see CharacterStats.GROUND_Z). The z is
+	# ABSOLUTE so the ring container's sector children (nested one
+	# level deeper) sit on exactly the same plane as every other
+	# ground, carved pieces included.
+	z_index = Stats.GROUND_Z
+	z_as_relative = false
 	collision_layer = 1
 	if ring_outer > 0.0 and arc_span <= 0.0:
 		# Whole-ring authoring node: build the sector chunks as children and
@@ -84,6 +104,9 @@ func _ready() -> void:
 					-PI / 2.0 + (float(i) + 0.5) * span, span))
 		return
 	add_to_group("destructible_ground")
+	# Issue #740: a tiled picture needs texture wrapping on.
+	if picture != null and picture_size.x > 0.0 and picture_size.y > 0.0:
+		texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
 	# Issue #633: a picture without an explicit mapping is stretched
 	# over the chunk's own geometry (authored chunks; carved children
 	# always receive their shifted mapping explicitly).
@@ -136,17 +159,41 @@ func _draw() -> void:
 		draw_rect(Rect2(-rect_size / 2.0, rect_size), COLOR)
 
 
-## Issue #633: UVs of local points inside the chunk's picture mapping
-## (always within [0, 1] — chunks and their carved children are subsets
-## of the rect the mapping covers).
+## Issue #633/#740: UVs of local points onto the picture — tiled at
+## `picture_size` world pixels per repetition (the pattern turned by
+## `picture_rotation`; world space = local + position, so carved
+## children stay continuous), or stretched over the chunk's picture
+## mapping (`picture_origin` / `picture_span`) with the same
+## rotation. The stretch mapping always stays within [0, 1] — chunks
+## and their carved children are subsets of the rect it covers.
 func _picture_uvs(points: PackedVector2Array) \
 		-> PackedVector2Array:
+	if picture != null and picture_size.x > 0.001 \
+			and picture_size.y > 0.001:
+		var tiled := PackedVector2Array()
+		var a := -deg_to_rad(picture_rotation)
+		var c := cos(a)
+		var s := sin(a)
+		for p in points:
+			var d: Vector2 = p + position
+			tiled.append(Vector2(
+				(d.x * c - d.y * s) / picture_size.x,
+				(d.x * s + d.y * c) / picture_size.y))
+		return tiled
 	var span := Vector2(
 			picture_span.x if picture_span.x > 0.001 else 1.0,
 			picture_span.y if picture_span.y > 0.001 else 1.0)
 	var uvs := PackedVector2Array()
 	for p in points:
 		uvs.append((p - picture_origin) / span)
+	if absf(picture_rotation) > 0.01:
+		var a := -deg_to_rad(picture_rotation)
+		var c := cos(a)
+		var s := sin(a)
+		for i in uvs.size():
+			var d: Vector2 = uvs[i] - Vector2(0.5, 0.5)
+			uvs[i] = Vector2(d.x * c - d.y * s,
+					d.x * s + d.y * c) + Vector2(0.5, 0.5)
 	return uvs
 
 
@@ -208,6 +255,199 @@ func apply_blast(global_point: Vector2, radius: float) -> void:
 		_carve_polygon(to_local(global_point), radius)
 		return
 	_carve_rect(to_local(global_point), radius)
+
+
+## Issue #656 rework: DIG this chunk out with an exact upright ELLIPSE —
+## world centre `global_point`, half-axes `half_width` (across) and
+## `half_height` (along the world `up` vector). The first shovel
+## delivery stamped the dig as a fan of blast circles whose pole cap
+## under-carved the ellipse tips, and the ragged seams stayed behind as
+## floating ledges — the owner's rework: the removed ground must remain
+## an ELLIPSE. So rectangle and polygon chunks carve against the ellipse
+## itself, exactly like the circle recursion: disjoint pieces survive
+## untouched, covered pieces (every corner inside the convex ellipse) are
+## carved away and partial ones are halved until small enough to decide
+## by their centre. Ring sectors keep the shared blast-circle carver —
+## the ellipse is stamped there as a dense pole-to-pole fan of disks with
+## NO radius cap, a sub-pixel approximation on the one chunk kind whose
+## polar frame cannot cheaply test a tilted ellipse.
+func apply_dig(global_point: Vector2, half_width: float,
+		half_height: float, world_up: Vector2) -> void:
+	if ring_outer > 0.0:
+		var up := world_up.normalized()
+		var steps := 12
+		for i in steps + 1:
+			var fraction := -0.9 + 1.8 * float(i) / float(steps)
+			var radius := half_width \
+					* sqrt(maxf(0.0, 1.0 - fraction * fraction))
+			if radius < 2.0:
+				continue
+			apply_blast(global_point + up * (half_height * fraction), radius)
+		return
+	_dig_centre = to_local(global_point)
+	_dig_up = (to_local(global_point + world_up) \
+			- _dig_centre).normalized()
+	if _dig_up == Vector2.ZERO:
+		_dig_up = Vector2.UP
+	_dig_side = _dig_up.orthogonal()
+	_dig_a = maxf(half_width, 0.001)
+	_dig_b = maxf(half_height, 0.001)
+	# Exact AABB of the (possibly tilted) ellipse in this chunk's frame:
+	# the parametric extremes of x² and y² along the two axes.
+	var ex := sqrt(_dig_a * _dig_a * _dig_side.x * _dig_side.x \
+			+ _dig_b * _dig_b * _dig_up.x * _dig_up.x)
+	var ey := sqrt(_dig_a * _dig_a * _dig_side.y * _dig_side.y \
+			+ _dig_b * _dig_b * _dig_up.y * _dig_up.y)
+	_dig_bounds = Rect2(_dig_centre - Vector2(ex, ey),
+			Vector2(2.0 * ex, 2.0 * ey))
+	if polygon.size() >= 3:
+		_carve_polygon_dig(polygon)
+		return
+	_carve_rect_dig()
+
+
+## Dig context while carving this chunk — the ellipse centre/axes in
+## this chunk's local space and the ellipse's local AABB.
+var _dig_centre := Vector2.ZERO
+var _dig_up := Vector2.UP
+var _dig_side := Vector2.RIGHT
+var _dig_a := 1.0
+var _dig_b := 1.0
+var _dig_bounds := Rect2()
+
+
+## The ellipse metric of a local point — <= 1.0 sits inside the dig.
+func _dig_metric(point: Vector2) -> float:
+	var q := point - _dig_centre
+	var across := q.dot(_dig_side) / _dig_a
+	var along := q.dot(_dig_up) / _dig_b
+	return across * across + along * along
+
+
+## True when the dig ellipse cannot touch the rect at all. The AABB
+## pre-filter is always sound (the ellipse sits inside its bounds);
+## when the ellipse rides the chunk's own axes (an upright dig into an
+## unrotated chunk — the usual case) the metric is separable, so its
+## minimum over the rect sits at the clamped centre and the test is
+## exact, keeping whole chunks unsplit.
+func _dig_rect_disjoint(rect: Rect2) -> bool:
+	if not rect.intersects(_dig_bounds, true):
+		return true
+	if absf(_dig_side.x) < 0.001 or absf(_dig_side.y) < 0.001:
+		var nearest := Vector2(
+				clampf(_dig_centre.x, rect.position.x, rect.end.x),
+				clampf(_dig_centre.y, rect.position.y, rect.end.y))
+		return _dig_metric(nearest) > 1.0
+	return false
+
+
+## True when all four rect corners sit inside the (convex) ellipse —
+## convexity makes that exactly "the whole rect is carved away".
+func _dig_rect_covers(rect: Rect2) -> bool:
+	var corners: Array = [rect.position, rect.end,
+			Vector2(rect.position.x, rect.end.y),
+			Vector2(rect.end.x, rect.position.y)]
+	for corner in corners:
+		if _dig_metric(corner) > 1.0:
+			return false
+	return true
+
+
+## Issue #656 rework: carve a rectangle chunk with the dig ELLIPSE —
+## the rect twin of `_carve_rect`.
+func _carve_rect_dig() -> void:
+	var rect := Rect2(-rect_size / 2.0, rect_size)
+	if _dig_rect_disjoint(rect):
+		return
+	queue_free()
+	_split_rect_dig(get_parent(), rect)
+
+
+## Recursive halving for rect pieces against the dig ellipse — the
+## ellipse twin of `_split_or_keep_rect`.
+func _split_rect_dig(parent: Node, rect: Rect2) -> void:
+	if _dig_rect_disjoint(rect):
+		_spawn(rect.position, rect.size)
+		return
+	if _dig_rect_covers(rect):
+		return
+	var split_x := rect.size.x / 2.0 >= MIN_PIECE
+	var split_y := rect.size.y / 2.0 >= MIN_PIECE
+	if split_x or split_y:
+		var mid := rect.get_center()
+		var xs: Array = [rect.position.x]
+		var ws: Array = [rect.size.x]
+		if split_x:
+			xs = [rect.position.x, mid.x]
+			ws = [rect.size.x / 2.0, rect.size.x / 2.0]
+		var ys: Array = [rect.position.y]
+		var hs: Array = [rect.size.y]
+		if split_y:
+			ys = [rect.position.y, mid.y]
+			hs = [rect.size.y / 2.0, rect.size.y / 2.0]
+		for i in xs.size():
+			for j in ys.size():
+				_split_rect_dig(parent, Rect2(
+						Vector2(xs[i], ys[j]), Vector2(ws[i], hs[j])))
+		return
+	if _dig_metric(rect.get_center()) > 1.0:
+		_spawn(rect.position, rect.size)
+
+
+## Issue #656 rework: carve a convex polygon chunk with the dig
+## ELLIPSE — the polygon twin of `_carve_polygon`.
+func _carve_polygon_dig(pts: PackedVector2Array) -> void:
+	if not _dig_poly_disjoint(pts):
+		queue_free()
+		_split_or_keep_poly_dig(get_parent(), pts)
+
+
+## True when the dig ellipse cannot touch the polygon: the conservative
+## AABB test (the ellipse sits inside its bounds, so non-intersecting
+## bounds guarantee no contact; partial pieces are decided deeper in the
+## recursion, so being conservative here only splits a few extra pieces).
+func _dig_poly_disjoint(pts: PackedVector2Array) -> bool:
+	return not _polygon_aabb(pts).intersects(_dig_bounds, true)
+
+
+## True when every polygon vertex sits inside the (convex) ellipse.
+func _dig_poly_covers(pts: PackedVector2Array) -> bool:
+	for p in pts:
+		if _dig_metric(p) > 1.0:
+			return false
+	return true
+
+
+## Recursive halving for polygon pieces against the dig ellipse — the
+## twin of `_split_or_keep_poly`.
+func _split_or_keep_poly_dig(parent: Node, pts: PackedVector2Array) -> void:
+	if _dig_poly_disjoint(pts):
+		parent.add_child(_spawn_poly(pts))
+		return
+	if _dig_poly_covers(pts):
+		return
+	var aabb := Rect2(pts[0], Vector2.ZERO)
+	for p in pts:
+		aabb = aabb.expand(p)
+	var axis := 0 if aabb.size.x >= aabb.size.y else 1
+	if aabb.size[axis] < 2.0 * MIN_PIECE:
+		var centroid := Vector2.ZERO
+		for p in pts:
+			centroid += p
+		centroid /= float(pts.size())
+		if _dig_metric(centroid) > 1.0:
+			parent.add_child(_spawn_poly(pts))
+		return
+	var split := 0.0
+	for p in pts:
+		split += p[axis]
+	split /= float(pts.size())
+	var lo := _clip_half(pts, axis, split, false)
+	var hi := _clip_half(pts, axis, split, true)
+	if lo.size() >= 3:
+		_split_or_keep_poly_dig(parent, lo)
+	if hi.size() >= 3:
+		_split_or_keep_poly_dig(parent, hi)
 
 
 ## Issue #376: carve a convex polygon chunk with the blast CIRCLE —
@@ -327,6 +567,9 @@ func _spawn_poly(pts: PackedVector2Array) -> DestructibleGround:
 	piece.picture = picture
 	piece.picture_origin = picture_origin
 	piece.picture_span = picture_span
+	# Issue #740: the tile size / rotation carries over with it.
+	piece.picture_size = picture_size
+	piece.picture_rotation = picture_rotation
 	return piece
 
 
@@ -535,4 +778,8 @@ func _spawn(offset: Vector2, size: Vector2) -> void:
 		piece.picture_origin = picture_origin \
 				- (offset + size / 2.0)
 		piece.picture_span = picture_span
+		# Issue #740: the tile size / rotation carries over (world-space
+		# tiling needs no shift).
+		piece.picture_size = picture_size
+		piece.picture_rotation = picture_rotation
 	get_parent().add_child(piece)

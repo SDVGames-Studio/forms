@@ -8,9 +8,15 @@ extends CanvasLayer
 ##
 ## Issue #64 refactor: the panel sits in the BOTTOM-RIGHT corner, the
 ## weapons are laid out as a 2-column TABLE of icon slots (no title, no
-## text names — simple geometrical shape icons), and weapons are chosen
+## text names), and weapons are chosen
 ## with digit keys or a left mouse click on a slot. Slots ignore
 ## keyboard focus so arrow keys never touch the inventory.
+
+## Issue #750: every WEAPON slot draws the weapon's real PICTURE —
+## the cartoon sprite from the WeaponVisuals registry, the same art
+## the character holds in hands — aspect-fitted into the slot (the
+## old placeholder shapes stay only as a fallback). The TOOL slots
+## keep their geometrical icons.
 
 ## Issue #129: on touchscreen devices the inventory becomes the CENTERED
 ## version: the panel is anchored to the center of the screen and the
@@ -20,8 +26,10 @@ extends CanvasLayer
 ## inventory grid: weapons on keys 1-4 plus the mine on key 9 (issue
 ## #246), the jackhammer on key 0 (issue #307), the railgun on key R
 ## (issue #359), the pistol on key P (issue #526) and the baseball bat
-## on key B (issue #527), the circular saw on key C (issue #570), tools
-## on keys 5-8 (issue #227 added the fourth tool, Rock).
+## on key B (issue #527), the circular saw on key C (issue #570), the
+## entrenching shovel on key E (issue #656), tools on keys 5-8 (issue
+## #227 added the fourth tool, Rock), the Talk tool on key T
+## (issue #690 added the fifth tool — endless, like the spear).
 ## The tool LOGIC stays in the ToolInventory autoload; this script only
 ## renders the shared slots.
 
@@ -71,7 +79,7 @@ func unlock_all() -> void:
 ## selection keeps highlighting it (grayed out, unselectable) so the
 ## wielding character never sees its active weapon morph mid-run.
 func _advance_off_spent_weapon() -> void:
-	if selected_weapon == WEAPON_SPEAR \
+	if uses_are_infinite(selected_weapon) \
 			or can_spend_weapon(TurnController.TEAM_PLAYER, selected_weapon):
 		return
 	for i in range(1, WEAPONS.size() + 1):
@@ -97,34 +105,41 @@ var _toggle_button: Button
 var _mobile_open := false
 var _mobile_layout_applied := false
 
-const WEAPONS := ["Shotgun", "Rocket", "Grenade", "Spear", "Mine", "Jackhammer", "Railgun", "Pistol", "Baseball Bat", "Circular Saw"]
+const WEAPONS := ["Shotgun", "Rocket", "Grenade", "Spear", "Mine", "Jackhammer", "Railgun", "Pistol", "Baseball Bat", "Circular Saw", "Entrenching Shovel"]
 
 ## Issue #305: per-team use budgets. Every team starts a round with 5
-## uses of each weapon and 5 uses of each tool; the SPEAR is the only
+## uses of each weapon and 5 uses of each tool; the SPEAR is the first
 ## exception — its uses are infinite (shown as ∞, never spent).
 ## Issue #359: the RAILGUN is the second exception — each team starts a
-## round with exactly ONE railgun shot.
+## round with exactly ONE railgun shot. Issue #656: the entrenching
+## SHOVEL is endless like the spear (see uses_are_infinite).
 const USES_PER_ITEM := 5
 const WEAPON_SPEAR := 3
 const WEAPON_RAILGUN := 6
 const RAILGUN_USES := 1
+## Issue #656: the eleventh weapon — endless uses, never budgeted.
+const WEAPON_SHOVEL := 10
 ## ∞ fallback when the default font has no U+221E glyph.
 var _infinity_text := "∞"
 
 ## Issue #179: per-tool icon shapes (mirrors the old ToolInventory
 ## panel): switch = yellow bar pair, teleport = cyan ring, shield =
 ## blue vertical bar. Issue #227: rock = gray boulder circle.
+## Issue #690: talk = warm speech balloon.
 const TOOL_ICONS: Array = [
 	{"shape": "rect", "size": Vector2(30, 6), "color": Color(0.9, 0.9, 0.4, 1)},
 	{"shape": "ring", "radius": 9.0, "color": Color(0.2, 0.7, 0.95, 1)},
 	{"shape": "rect", "size": Vector2(16, 22), "color": Color(0.25, 0.4, 0.95, 1)},
 	{"shape": "circle", "radius": 10.0, "color": Color(0.55, 0.5, 0.45, 1)},
+	{"shape": "bubble", "radius": 10.0, "color": Color(0.98, 0.88, 0.55, 1)},
 ]
 
-## Issue #64: icon shapes per weapon, mirroring the held-weapon visuals
-## in Weapon.gd (shotgun: wide yellow bar, rocket: orange bar, grenade:
-## green circle, spear: long thin bar; issue #246: mine = dark circle;
-## issue #307: jackhammer = steel drill bar).
+## Issue #64: FALLBACK icon shapes per weapon, mirroring the held-weapon
+## visuals in Weapon.gd (shotgun: wide yellow bar, rocket: orange bar,
+## grenade: green circle, spear: long thin bar; issue #246: mine = dark
+## circle; issue #307: jackhammer = steel drill bar). Issue #750: used
+## only while a WeaponVisuals style has no texture yet — every current
+## weapon has one, so the slots show the real pictures.
 const ICONS: Array = [
 	{"shape": "rect", "size": Vector2(26, 6), "color": Color(0.95, 0.85, 0.3, 1)},
 	{"shape": "rect", "size": Vector2(30, 8), "color": Color(0.9, 0.35, 0.15, 1)},
@@ -136,6 +151,7 @@ const ICONS: Array = [
 	{"shape": "rect", "size": Vector2(18, 6), "color": Color(0.5, 0.55, 0.6, 1)},
 	{"shape": "rect", "size": Vector2(30, 8), "color": Color(0.85, 0.6, 0.3, 1)},
 	{"shape": "circle", "radius": 9.0, "color": Color(0.75, 0.78, 0.85, 1)},
+	{"shape": "rect", "size": Vector2(12, 22), "color": Color(0.55, 0.42, 0.28, 1)},
 ]
 
 ## Issue #271: hover hints. The scripts are preloaded (not the autoload
@@ -144,6 +160,9 @@ const ICONS: Array = [
 ## the live constants and can never drift stale after a balance tweak.
 const WeaponFire := preload("res://scripts/Weapon.gd")
 const ToolState := preload("res://scripts/ToolInventory.gd")
+## Issue #750: the weapon PICTURES come from the visual registry — the
+## sprites the characters hold in hands (see Weapon.gd's alias).
+const Visuals := preload("res://scripts/WeaponVisuals.gd")
 ## Issue #570: the saw's grind rate lives with the saw's spin behaviour
 ## in ProjectileBody (next to the mine's constants), so the hint reads
 ## it straight from there.
@@ -200,7 +219,9 @@ func _ready() -> void:
 		# Issue #64: arrow keys must never reach the inventory.
 		slot.focus_mode = Control.FOCUS_NONE
 		slot.pressed.connect(set_selected.bind(i))
-		slot.add_child(_make_icon(ICONS[i]))
+		# Issue #750: the weapon's real PICTURE (the held sprite from the
+		# WeaponVisuals registry) instead of the placeholder shape.
+		slot.add_child(_make_icon(_weapon_icon(i)))
 		slot.add_child(_make_count_label())
 		# Issue #271: hover hint — name + damage (engine tooltip).
 		slot.tooltip_text = _weapon_hint(i)
@@ -235,6 +256,9 @@ func _ready() -> void:
 
 ## Issue #64: a simple geometrical shape drawn instead of a text name.
 ## Issue #129: bigger, centered layout for the mobile version.
+## Issue #750: weapon PICTURE icons fit the bigger slot by themselves
+## (the fit is relative to the slot size) — only the geometric shapes
+## take the explicit 2x grow.
 func _apply_mobile_layout() -> void:
 	if _mobile_layout_applied:
 		return
@@ -252,8 +276,10 @@ func _apply_mobile_layout() -> void:
 	for i in _slots.size():
 		_slots[i].custom_minimum_size = Vector2(120, 88)
 		var icon: ShapeIcon = _slots[i].get_child(0)
-		icon.icon_scale = 2.0
-		icon.queue_redraw()
+		# Issue #750: the picture self-fits the doubled slot.
+		if not icon.icon.has("texture"):
+			icon.icon_scale = 2.0
+			icon.queue_redraw()
 		# Issue #305: the use counters grow with the slots.
 		_slot_counts[i].add_theme_font_size_override("font_size", 26)
 		_slot_counts[i].offset_left = -46.0
@@ -277,6 +303,28 @@ func _on_tool_slot_pressed(tool: int) -> void:
 	refresh_tools()
 
 
+## Issue #750: the icon dict of one WEAPON slot — the weapon's real
+## picture from the WeaponVisuals registry (the sprite the character
+## holds in hands), falling back to the old geometric shape while a
+## style has no texture.
+func _weapon_icon(i: int) -> Dictionary:
+	var idx := _style_index(i)
+	if Visuals.textured(idx):
+		return {"texture": Visuals.style(idx)["texture"]}
+	return ICONS[i]
+
+
+## Issue #750: a WEAPONS index onto the WeaponVisuals STYLES order —
+## identity for the first four slots, then +1 to skip the ROCK tool
+## style (4) sitting between the spear and the mine there (the same
+## map Weapon._held_style_index uses, minus its rock arm).
+func _style_index(i: int) -> int:
+	return i if i < 4 else i + 1
+
+
+## Issue #750: the icon canvas of one slot — the weapon's PICTURE when
+## the dict carries a "texture", otherwise the geometrical shape (the
+## tool icons and the weapon fallback).
 func _make_icon(icon_def: Dictionary) -> Control:
 	var icon := ShapeIcon.new()
 	icon.icon = icon_def
@@ -323,25 +371,42 @@ func _budget(team_id: String) -> Dictionary:
 	return _team_uses[team_id]
 
 
+## Issue #656: true for the weapons whose uses are ENDLESS — the spear
+## (always was) and the entrenching shovel. Every budget site (uses_left,
+## can/spend/grant, the HUD counters and the selection gates) routes
+## through this instead of naming the spear alone.
+func uses_are_infinite(weapon: int) -> bool:
+	return weapon == WEAPON_SPEAR or weapon == WEAPON_SHOVEL
+
+
+## Issue #690: the tool twin of uses_are_infinite — the Talk tool is
+## ENDLESS (no quota, no team budget, ∞ in the HUD counter).
+func tools_are_endless(tool: int) -> bool:
+	return tool == ToolState.TOOL_TALK
+
+
 ## Issue #305: uses of a weapon the team may still fire (-1 = infinite,
-## the spear).
+## the spear and the shovel).
 func weapon_uses_left(team_id: String, weapon: int) -> int:
-	if weapon == WEAPON_SPEAR:
+	if uses_are_infinite(weapon):
 		return -1
 	var w := clampi(weapon, 0, WEAPONS.size() - 1)
 	return int(_budget(team_id)["weapons"][w])
 
 
-## Issue #305: uses of a tool the team may still spend.
+## Issue #305: uses of a tool the team may still spend (-1 = infinite,
+## the endless Talk tool).
 func tool_uses_left(team_id: String, tool: int) -> int:
+	if tools_are_endless(tool):
+		return -1
 	var t := clampi(tool, 0, ToolState.TOOLS.size() - 1)
 	return int(_budget(team_id)["tools"][t])
 
 
 ## Issue #305: true while the team may still fire this weapon (always
-## true for the spear — infinite uses).
+## true for the spear and the shovel — endless uses).
 func can_spend_weapon(team_id: String, weapon: int) -> bool:
-	return weapon == WEAPON_SPEAR or weapon_uses_left(team_id, weapon) > 0
+	return uses_are_infinite(weapon) or weapon_uses_left(team_id, weapon) > 0
 
 
 ## Issue #327: the weapon a member of this team may actually TAKE
@@ -349,15 +414,16 @@ func can_spend_weapon(team_id: String, weapon: int) -> bool:
 ## otherwise the infinite spear (there is always something to hold).
 ## The hand sync in Weapon._physics_process resolves through this.
 func held_weapon_for(team_id: String) -> int:
-	if selected_weapon != WEAPON_SPEAR \
+	if not uses_are_infinite(selected_weapon) \
 			and not can_spend_weapon(team_id, selected_weapon):
 		return WEAPON_SPEAR
 	return selected_weapon
 
 
-## Issue #305: true while the team may still use this tool.
+## Issue #305: true while the team may still use this tool (always
+## true for the endless Talk tool).
 func can_spend_tool(team_id: String, tool: int) -> bool:
-	return tool_uses_left(team_id, tool) > 0
+	return tools_are_endless(tool) or tool_uses_left(team_id, tool) > 0
 
 
 ## Issue #305: spend one weapon use; false (and no spend) when the
@@ -365,7 +431,7 @@ func can_spend_tool(team_id: String, tool: int) -> bool:
 func spend_weapon(team_id: String, weapon: int) -> bool:
 	if not can_spend_weapon(team_id, weapon):
 		return false
-	if weapon != WEAPON_SPEAR:
+	if not uses_are_infinite(weapon):
 		var w := clampi(weapon, 0, WEAPONS.size() - 1)
 		_budget(team_id)["weapons"][w] = maxi(0, weapon_uses_left(team_id, w) - 1)
 		# Issue #327 reworked for #316: the last use is gone while the
@@ -385,10 +451,13 @@ func spend_weapon(team_id: String, weapon: int) -> bool:
 
 
 ## Issue #305: spend one tool use; false (and no spend) when the
-## budget is exhausted.
+## budget is exhausted. The endless Talk tool spends nothing and
+## always succeeds (issue #690).
 func spend_tool(team_id: String, tool: int) -> bool:
 	if not can_spend_tool(team_id, tool):
 		return false
+	if tools_are_endless(tool):
+		return true
 	var t := clampi(tool, 0, ToolState.TOOLS.size() - 1)
 	_budget(team_id)["tools"][t] = maxi(0, tool_uses_left(team_id, t) - 1)
 	# Issue #327: an armed tool whose last use just left the team budget
@@ -403,19 +472,22 @@ func spend_tool(team_id: String, tool: int) -> bool:
 
 
 ## Issue #364: a picked-up weapon bundle ADDS one use of that weapon
-## to the team's budget (the bundle roll never picks the spear — it is
-## infinite already).
+## to the team's budget (the bundle roll never picks the spear or the
+## shovel — both are endless already).
 func grant_weapon(team_id: String, weapon: int) -> void:
 	var w := clampi(weapon, 0, WEAPONS.size() - 1)
-	if w == WEAPON_SPEAR:
+	if uses_are_infinite(w):
 		return
 	_budget(team_id)["weapons"][w] = weapon_uses_left(team_id, w) + 1
 	refresh_counts()
 
 
 ## Issue #364: the tool twin of grant_weapon — +1 use of the rolled
-## tool to the team's budget.
+## tool to the team's budget. An endless tool (the Talk tool) never
+## gains anything from a bundle (issue #690).
 func grant_tool(team_id: String, tool: int) -> void:
+	if tools_are_endless(tool):
+		return
 	var t := clampi(tool, 0, ToolState.TOOLS.size() - 1)
 	_budget(team_id)["tools"][t] = tool_uses_left(team_id, t) + 1
 	refresh_counts()
@@ -435,10 +507,12 @@ func refresh_counts() -> void:
 			or get_node_or_null("/root/TurnController") == null:
 		return
 	for i in _slot_counts.size():
-		_slot_counts[i].text = _infinity_text if i == WEAPON_SPEAR \
+		_slot_counts[i].text = _infinity_text if uses_are_infinite(i) \
 			else str(weapon_uses_left(TurnController.TEAM_PLAYER, i))
 	for i in _tool_slot_counts.size():
-		_tool_slot_counts[i].text = str(tool_uses_left(TurnController.TEAM_PLAYER, i))
+		_tool_slot_counts[i].text = _infinity_text \
+				if tools_are_endless(i) \
+				else str(tool_uses_left(TurnController.TEAM_PLAYER, i))
 
 
 ## Issue #271: a weapon slot's hover hint — the weapon name plus its
@@ -470,6 +544,9 @@ func _weapon_hint(i: int) -> String:
 			damage = "%d + knockback" % WeaponFire.BAT_DAMAGE
 		"Circular Saw":
 			damage = "%d/s while sucking in" % int(SawBody.SAW_CUT_DPS)
+		"Entrenching Shovel":
+			damage = "%d × %d swings + digs ground" % [WeaponFire.SHOVEL_DAMAGE,
+				int(WeaponFire.SHOTS_PER_TURN[i])]
 	return "%s\nDamage: %s" % [WEAPONS[i], damage]
 
 
@@ -519,7 +596,7 @@ func set_selected(index: int) -> void:
 	# Issue #305: a weapon the team can no longer pay for stays
 	# unselectable (its slot shows 0 and is grayed out below).
 	var idx := clampi(index, 0, WEAPONS.size() - 1)
-	if idx != WEAPON_SPEAR \
+	if not uses_are_infinite(idx) \
 			and not can_spend_weapon(TurnController.TEAM_PLAYER, idx):
 		_update_highlight()
 		return
@@ -569,7 +646,7 @@ func refresh_tools() -> void:
 			and tools.has_used_tool(active)
 	for i in _slots.size():
 		# Issue #305: a spent weapon grays out too — its budget is gone.
-		var spent: bool = i != WEAPON_SPEAR \
+		var spent: bool = not uses_are_infinite(i) \
 				and weapon_uses_left(TurnController.TEAM_PLAYER, i) == 0
 		_slots[i].modulate = Color(1, 1, 1, 0.35) \
 			if weapons_blocked or spent else Color.WHITE
@@ -582,13 +659,26 @@ func refresh_tools() -> void:
 			slot.modulate = Color(1, 1, 1, 0.35)
 
 
-## Issue #64: minimal icon canvas — draws one shape centered in the slot.
+## Issue #64: minimal icon canvas — draws one shape centered in the
+## slot; since issue #750 it also draws a weapon's PICTURE (the dict's
+## "texture") aspect-fitted and centered instead.
 class ShapeIcon extends Control:
 	var icon: Dictionary
 	var icon_scale := 1.0
 
 	func _draw() -> void:
 		var c := size / 2.0
+		# Issue #750: a picture icon — the weapon's sprite, aspect-fitted
+		# into the slot and centered (the registry textures are 4x the
+		# drawn size, so the fit downscales them smoothly).
+		var tex: Texture2D = icon.get("texture", null) as Texture2D
+		if tex != null and tex.get_width() > 0 and tex.get_height() > 0:
+			var fit: float = minf(size.x / tex.get_width(),
+				size.y / tex.get_height()) * icon_scale
+			var s: Vector2 = Vector2(
+				tex.get_width(), tex.get_height()) * fit
+			draw_texture_rect(tex, Rect2(c - s / 2.0, s), false)
+			return
 		var col: Color = icon.get("color", Color.WHITE)
 		var shape: String = icon.get("shape", "rect")
 		if shape == "circle":
@@ -596,6 +686,15 @@ class ShapeIcon extends Control:
 		elif shape == "ring":
 			# Issue #179: outlined circle (teleport tool icon).
 			draw_arc(c, icon.get("radius", 8.0) * icon_scale, 0.0, TAU, 32, col, 4.0, true)
+		elif shape == "bubble":
+			# Issue #690: speech balloon (talk tool icon) — circle body
+			# with a little tail down-left toward the speaker.
+			var r: float = icon.get("radius", 8.0) * icon_scale
+			draw_circle(c + Vector2(0.0, -r * 0.2), r, col)
+			draw_colored_polygon(PackedVector2Array([
+				c + Vector2(-r * 0.45, r * 0.55),
+				c + Vector2(r * 0.25, r * 0.4),
+				c + Vector2(-r * 0.35, r * 1.3)]), col)
 		else:
 			var s: Vector2 = icon.get("size", Vector2(20, 6)) * icon_scale
 			draw_rect(Rect2(c - s / 2.0, s), col)

@@ -9,6 +9,8 @@ extends Node
 const WeaponFire := preload("res://scripts/Weapon.gd")
 const ToolState := preload("res://scripts/ToolInventory.gd")
 const HudScript := preload("res://scripts/WeaponInventory.gd")
+## The saw's grind rate lives in ProjectileBody (see the HUD's hint).
+const SawBody := preload("res://scripts/ProjectileBody.gd")
 
 
 func _ready() -> void:
@@ -44,6 +46,13 @@ func _ready() -> void:
 		"%d × %d shots" % [WeaponFire.PISTOL_DAMAGE,
 				int(WeaponFire.SHOTS_PER_TURN[7])],
 		"%d + knockback" % WeaponFire.BAT_DAMAGE,
+		# Issue #750 run: the table ended at the baseball bat — the rows
+		# for the circular saw (#570) and the entrenching shovel (#656)
+		# were missing, so the loop crashed at weapon 9 and the test
+		# timed out instead of quitting.
+		"%d/s while sucking in" % int(SawBody.SAW_CUT_DPS),
+		"%d × %d swings + digs ground" % [WeaponFire.SHOVEL_DAMAGE,
+				int(WeaponFire.SHOTS_PER_TURN[10])],
 	]
 	for i in mini(slots.size(), names.size()):
 		var tip: String = slots[i].tooltip_text

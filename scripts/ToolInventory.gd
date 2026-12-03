@@ -18,6 +18,12 @@ extends Node
 ##     Weapon.gd) and throws it with the grenade's full aiming mechanics
 ##     (view aiming + hold-F charge); the quota is spent only when the
 ##     rock actually leaves the hand (rock_thrown).
+##  5 Talk     — issue #690: choosing mechanics, first action — an
+##     ENDLESS tool: no per-turn quota, no team budget, never locks the
+##     weapons. Arming it (slot/key) makes the next left click (or tap)
+##     on another figure start a two-line dialogue with it
+##     (CharacterLines.exchange): the active figure tells a random
+##     phrase, the chosen one (teammate OR enemy) responds.
 ##
 ## Issue #179: tools and weapons share ONE HUD panel — the slots are
 ## rendered by the WeaponInventory autoload (weapons in keys 1-4, tools
@@ -29,7 +35,26 @@ const TOOL_SWITCH := 0
 const TOOL_TELEPORT := 1
 const TOOL_SHIELD := 2
 const TOOL_ROCK := 3
-const TOOLS := ["Switch", "Teleport", "Shield", "Rock"]
+const TOOL_TALK := 4
+const TOOLS := ["Switch", "Teleport", "Shield", "Rock", "Talk"]
+
+## Issue #690: true for the tools whose uses are ENDLESS — the Talk
+## tool has no quota and no team budget (free banter).
+func tool_is_endless(tool: int) -> bool:
+	return tool == TOOL_TALK
+
+## Issue #690: reach of the Talk tool's figure pick — the click (or
+## tap) may miss a figure's origin by up to one character width and
+## still pick it (mirrors _character_width's 48 px figure default).
+const TALK_PICK_RADIUS := 48.0
+## Issue #690: the figure layers the Talk pick queries — Player figures
+## sit on layer value 8, Npc figures on 2 (mask 2|8 = 10).
+const TALK_FIGURE_MASK := 10
+## Issue #690 rework 4 (owner 2026-11-27): the Talk pick's hover rule
+## is the figure's own COLLISION SHAPE — a physics POINT query, not a
+## drawn-rectangle guess. The query hits whatever the game's capsule
+## really occupies (rotated with the gravity frame by FigurePose), so
+## the hand lights up exactly where a shape is, never near it.
 
 ## Issue #475 (godot-sound-work skill): the teleport hop sound —
 ## preloaded once, never loaded per teleport at runtime.
@@ -45,6 +70,23 @@ var armed_tool := -1
 var _teleport_player: AudioStreamPlayer
 
 var _used: Dictionary = {}
+
+## Issue #690 rework (owner 2026-11-24): the Talk pick's VISUAL HINT —
+## while the Talk tool is armed, a cursor on a figure's collision
+## shape (rework 4, owner 2026-11-27: a physics point query against the
+## game's own body capsule) shows a POINTING HAND and outlines that
+## figure's body in YELLOW (ModularCharacterVisual's talk_hover ring —
+## "if there is a yellow outline the click will select the
+## character"). Set only by mouse motion below and dropped by
+## _process the moment the tool disarms on ANY path (toggle, click,
+## turn reset, weapon fire).
+var _talk_cursor_hint := false
+
+## Issue #690 rework 4: the figure currently wearing the yellow hover
+## outline — the flag and the ring move together, so the ring is
+## cleared from the figure that lost the hover before the next one
+## gets it.
+var _talk_hint_figure: Node = null
 
 func _ready() -> void:
 	# Issue #475: build the teleport player once — the autoload persists
@@ -87,6 +129,9 @@ func reset_turn() -> void:
 func _can_use(character: Node, tool: int) -> bool:
 	if character == null or _used.get(character, []).has(tool):
 		return false
+	# Issue #690: the Talk tool is ENDLESS — no team budget to spend.
+	if tool_is_endless(tool):
+		return true
 	# Issue #305: the TEAM's budget for this tool must have a use left.
 	return WeaponInventory.can_spend_tool(TurnController.team_id_of(character), tool)
 
@@ -125,8 +170,9 @@ func use_tool(tool: int, direction := 1) -> bool:
 	if member == null or not is_instance_valid(member):
 		return false
 	# Issue #207: this character already FIRED this turn — its tools are
-	# locked for the rest of the turn (tool or weapon, never both).
-	if WeaponInventory.is_locked_for(member):
+	# locked for the rest of the turn (tool or weapon, never both). The
+	# Talk tool is ENDLESS banter (issue #690) — never locked.
+	if tool != TOOL_TALK and WeaponInventory.is_locked_for(member):
 		refresh_slots()
 		return false
 	if not _can_use(member, tool):
@@ -157,8 +203,15 @@ func use_tool(tool: int, direction := 1) -> bool:
 			# hand. Pressing the slot/key again puts the rock back.
 			armed_tool = TOOL_ROCK if armed_tool != TOOL_ROCK else -1
 			done = true
+		TOOL_TALK:
+			# Issue #690: arm the Talk tool like the teleport — the next
+			# left click (or tap) on another figure starts the two-line
+			# dialogue. Endless: nothing is ever spent (see _can_use and
+			# the use branch below).
+			armed_tool = TOOL_TALK if armed_tool != TOOL_TALK else -1
+			done = true
 	if done and tool != TOOL_TELEPORT and tool != TOOL_ROCK \
-			and tool != TOOL_SWITCH:
+			and tool != TOOL_SWITCH and tool != TOOL_TALK:
 		_mark_used(member, tool)
 		armed_tool = -1
 	refresh_slots()
@@ -258,9 +311,74 @@ func can_use_now(tool: int) -> bool:
 	if member == null or not is_instance_valid(member):
 		return false
 	# Issue #207: a character that fired this turn cannot use tools.
-	if WeaponInventory.is_locked_for(member):
+	# The Talk tool is ENDLESS banter (issue #690) — never locked.
+	if tool != TOOL_TALK and WeaponInventory.is_locked_for(member):
 		return false
 	return _can_use(member, tool)
+
+
+func _process(_delta: float) -> void:
+	# Issue #690 rework: the pointing hand and the yellow outline exist
+	# only while the Talk pick is armed. Every disarm path clears
+	# armed_tool, so a single guard here restores the plain arrow and
+	# drops the outline without touching any of them — and it is a
+	# no-op (one comparison) whenever the hint is not showing.
+	# Rework 4: a hovered figure DYING mid-hover frees its visual — drop
+	# the stale reference and the hand with it (the next motion re-picks).
+	if _talk_hint_figure != null and not is_instance_valid(_talk_hint_figure):
+		_talk_hint_figure = null
+		_talk_cursor_hint = false
+		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+	if (_talk_cursor_hint or _talk_hint_figure != null) \
+				and armed_tool != TOOL_TALK:
+		_talk_cursor_hint = false
+		_set_talk_hint_figure(null)
+		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+
+
+## Issue #690 rework 4 (owner 2026-11-27): set the Talk hover hint from
+## a MOUSE position in the world — the owner's prescribed test: the
+## figure whose COLLISION SHAPE contains the cursor (a physics POINT
+## query, so gravity-rotated and scaled figures follow their real
+## occupied space) gets BOTH the pointing hand and the yellow outline
+## ring on its body. Over everything else: the plain arrow, no ring.
+## The CLICK keeps its friendly TALK_PICK_RADIUS tolerance for taps,
+## but tries this same shape pick first — an outline that is showing
+## always selects its figure.
+func _update_talk_cursor_hint(world: Vector2) -> void:
+	var talker: Node = TurnController.active_member
+	var hovered: Node = null
+	if talker != null and is_instance_valid(talker) and talker is Node2D:
+		hovered = _figure_at_point(world, talker as Node2D)
+	_set_talk_hint_figure(hovered)
+	_talk_cursor_hint = hovered != null
+	Input.set_default_cursor_shape(
+			Input.CURSOR_POINTING_HAND if _talk_cursor_hint
+			else Input.CURSOR_ARROW)
+
+
+## Issue #690 rework 4: move the yellow hover ring between figures —
+## the ring is cleared from the figure that lost the hover (cursor
+## moved to another figure, to empty ground, or the pick disarmed)
+## before the new pick gets it; the same figure keeps its ring.
+func _set_talk_hint_figure(figure: Node) -> void:
+	if _talk_hint_figure == figure:
+		return
+	if _talk_hint_figure != null and is_instance_valid(_talk_hint_figure):
+		_set_figure_hover_outline(_talk_hint_figure, false)
+	_talk_hint_figure = figure
+	if _talk_hint_figure != null:
+		_set_figure_hover_outline(_talk_hint_figure, true)
+
+
+## Issue #690 rework 4: flip the talk_hover flag on a figure's body
+## visual (ModularCharacterVisual draws the yellow ring). Duck-typed:
+## only the modular body visual carries the property, so figures
+## without it simply skip the ring — the cursor hint still works.
+func _set_figure_hover_outline(figure: Node, on: bool) -> void:
+	for child in figure.get_children():
+		if child is Control and "talk_hover" in child:
+			child.set("talk_hover", on)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -279,6 +397,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			use_tool(i)
 			return
+	# Issue #690 rework (owner 2026-11-24): the hover hint — while the
+	# Talk pick is armed, moving the cursor onto a figure's collision
+	# shape turns the cursor into a POINTING HAND and outlines the body
+	# in yellow (over anything else, the plain arrow, no ring).
+	# Motion is NEVER consumed here: the camera pan drag, zoom and every
+	# other motion consumer keep working while the pick is armed.
+	if armed_tool == TOOL_TALK and event is InputEventMouseMotion:
+		_update_talk_cursor_hint(
+				get_viewport().get_canvas_transform().affine_inverse()
+				* event.position)
 	# Armed teleport: the next left click inside a level is the destination.
 	if armed_tool == TOOL_TELEPORT and event is InputEventMouseButton \
 			and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
@@ -325,6 +453,33 @@ func _unhandled_input(event: InputEvent) -> void:
 			armed_tool = -1
 			refresh_slots()
 			get_viewport().set_input_as_handled()
+
+	# Armed Talk tool: the next left click (or tap — the emulated mouse
+	# press from a touch) on another FIGURE starts the two-line dialogue.
+	# A click that hits no figure keeps the tool armed (try again), the
+	# same tolerance as a buried teleport click (issue #328).
+	if armed_tool == TOOL_TALK and event is InputEventMouseButton \
+			and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		var talker: Node = TurnController.active_member
+		if talker != null and is_instance_valid(talker) and talker is Node2D:
+			var talk_world: Vector2 = get_viewport().get_canvas_transform().affine_inverse() * event.position
+			# Issue #690 rework 4 (owner 2026-11-27): the yellow outline is
+			# a PROMISE — a click while the ring is showing selects that
+			# figure. Try the exact collision-shape pick FIRST; only a
+			# click that hits no shape at all falls back to the friendly
+			# TALK_PICK_RADIUS tolerance (near-missed taps).
+			var listener := _figure_at_point(talk_world, talker as Node2D)
+			if listener == null:
+				listener = _figure_at(talk_world, talker as Node2D)
+			if listener != null:
+				CharacterLines.exchange(talker, listener)
+				armed_tool = -1
+			refresh_slots()
+			get_viewport().set_input_as_handled()
+			return
+		refresh_slots()
+		get_viewport().set_input_as_handled()
+		return
 
 
 ## Issue #179: ask the unified panel to redraw tool slot states.
@@ -390,3 +545,86 @@ func _character_width(member: Node2D) -> float:
 		if shape is RectangleShape2D:
 			return (shape as RectangleShape2D).size.x
 	return 48.0
+
+
+## Issue #690: the alive FIGURE nearest to the clicked point within
+## TALK_PICK_RADIUS — the Talk tool's tolerant pick (a teammate OR an
+## enemy, never the active member itself). A physics shape query over
+## the figure layers finds the body under the cursor however tall the
+## figure is; the hits are then filtered down to real, living figures
+## of either team and the closest one to the click wins. Rework 4
+## (owner 2026-11-27): this is now the CLICK's fallback for near-
+## missed taps — the hover hint and the click's first try use the
+## exact _figure_at_point collision-shape pick.
+func _figure_at(world: Vector2, self_figure: Node2D) -> Node:
+	return _nearest_figure(world, self_figure)
+
+
+## Issue #690 rework 4 (owner 2026-11-27): the figure whose COLLISION
+## SHAPE contains the point — the hover hint's pick and the click's
+## first try. The owner's prescribed rule: "use a collision shape as a
+## space where cursor should change" — a physics POINT query against
+## the game's own body capsule, so the hit area is exactly what the
+## figure physically occupies (a capsule rotated with the gravity
+## frame by FigurePose rotates the hit area with it). Where this
+## returns a figure, the yellow ring is showing and the click
+## selects it.
+func _figure_at_point(world: Vector2, self_figure: Node2D) -> Node:
+	var space := self_figure.get_world_2d().direct_space_state
+	var query := PhysicsPointQueryParameters2D.new()
+	query.position = world
+	query.collision_mask = TALK_FIGURE_MASK
+	query.collide_with_areas = false
+	query.collide_with_bodies = true
+	var best: Node = null
+	var best_distance := INF
+	for hit in space.intersect_point(query, 16):
+		var figure: Node = hit.get("collider")
+		if not _is_talk_pickable(figure, self_figure):
+			continue
+		var distance: float = world.distance_to(
+				(figure as Node2D).global_position)
+		if distance < best_distance:
+			best_distance = distance
+			best = figure
+	return best
+
+
+## Issue #690 rework 4: shared pick filter — a real, living figure of
+## either team that is not the talker itself. The tolerant scan and
+## the exact point pick accept exactly the same figures.
+func _is_talk_pickable(figure: Node, self_figure: Node2D) -> bool:
+	if figure == null or not is_instance_valid(figure) \
+				or figure == self_figure or not figure is Node2D:
+		return false
+	if not (figure.is_in_group("player_team") \
+				or figure.is_in_group("enemy_team")):
+		return false
+	var hp = figure.get("health")
+	return hp is int and hp > 0
+
+
+## Issue #690 rework 4: tolerant pick scan — any living figure the
+## TALK_PICK_RADIUS circle touches; the closest one to the point wins.
+func _nearest_figure(world: Vector2, self_figure: Node2D) -> Node:
+	var space := self_figure.get_world_2d().direct_space_state
+	var query := PhysicsShapeQueryParameters2D.new()
+	var shape := CircleShape2D.new()
+	shape.radius = TALK_PICK_RADIUS
+	query.shape = shape
+	query.transform = Transform2D(0.0, world)
+	query.collision_mask = TALK_FIGURE_MASK
+	query.collide_with_areas = false
+	query.collide_with_bodies = true
+	var best: Node = null
+	var best_distance := INF
+	for hit in space.intersect_shape(query, 16):
+		var figure: Node = hit.get("collider")
+		if not _is_talk_pickable(figure, self_figure):
+			continue
+		var distance: float = world.distance_to(
+				(figure as Node2D).global_position)
+		if distance < best_distance:
+			best_distance = distance
+			best = figure
+	return best

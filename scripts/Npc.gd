@@ -19,7 +19,7 @@ extends Character
 ##    range, rocket farther, grenade lobbed at the farthest targets.
 ##    Issue #546: the WHOLE arsenal is in play — each distance band
 ##    rotates through every weapon that fits it (melee: spear/bat/
-##    jackhammer; flat: shotgun/pistol; open lane: rocket/railgun;
+##    jackhammer/shovel; flat: shotgun/pistol; open lane: rocket/railgun;
 ##    ballistic: grenade/mine/saw, railgun on a clear line), and the tools
 ##    too: a badly hurt AI can hand its turn to the healthiest teammate
 ##    (Switch) and the ballistic band sometimes lobs the Rock tool
@@ -58,6 +58,12 @@ const SEPARATION := 90.0
 ## avoidance checks are applied probabilistically per shot).
 @export_range(0, 10) var ai_friendly_fire := 0
 
+## Issue #688: the RL policy drives this figure through its runtime-
+## injected BotController child — the scripted AI below stands down
+## (see _control). Set by GameConfig._inject_rl_bots together with the
+## controller attach; authored scenes keep the scripted brain.
+@export var rl_controlled := false
+
 var _target: Node2D
 var _cooldown_left := 0.0
 var _visual: ColorRect
@@ -73,6 +79,10 @@ var _shape_visual: Control
 ## once a second and otherwise stays grounded, aims and shoots.
 const JUMP_COOLDOWN := 1.0
 var _jump_left := 0.0
+## Issue #641: how long the AI has kept pushing while the achieved motion
+## along the walking tangent stayed collapsed — a vertical wall counts as
+## floor now, so is_on_wall() can't be the blocked trigger anymore.
+var _blocked_time := 0.0
 var _flank_slot := 0.0  # Per-instance offset so team members spread out.
 ## Issue #221: per-turn AI state — a tool already spent this turn's
 ## action, the "nothing useful left" watchdog and the last position used
@@ -202,12 +212,6 @@ func _apply_team_shape() -> void:
 	_keep_weapon_in_front()
 
 
-## Issue #60: computer figures keep their TEAM color in the health bar
-## fill (the base's player-side fill turns red as health drops).
-func _bar_fill_color(_ratio: float) -> Color:
-	return team_color
-
-
 ## Issue #221 heritage: the Shield bubble's box — the NPC-side geometry.
 func _shield_offsets() -> Vector4:
 	return Vector4(-BAR_WIDTH / 2.0 - 4.0, -44.0 - BAR_HEIGHT - 8.0,
@@ -281,6 +285,24 @@ func _ready() -> void:
 ## old Npc._physics_process, now issuing Character API calls (move/jump)
 ## inside the base's shared tick.
 func _control(delta: float) -> void:
+	# Issue #688: a policy-driven figure (runtime-injected BotController
+	# child) is actuated by that controller's turn executor, which ticks
+	# AFTER this figure in physics order (children after parents) — the
+	# scripted AI must stand down entirely or its own move(0)/aim calls
+	# would clobber the executor's orders before move_and_slide. Off-turn
+	# the figure still plants like every idle figure, with the same
+	# running-drill exception as the inactive branch below (a running
+	# jackhammer owns its velocity until the drill ends).
+	if rl_controlled:
+		var rl_team := TurnController.team_id_of(self)
+		var rl_active: bool = not TurnController.game_over \
+				and TurnController.active_team == rl_team \
+				and TurnController.active_member == self \
+				and not TurnController.is_input_frozen()
+		if not rl_active \
+				and (_weapon == null or not _weapon.is_drilling()):
+			move(0.0)
+		return
 	_cooldown_left = maxf(0.0, _cooldown_left - delta)
 	_jump_left = maxf(0.0, _jump_left - delta)
 	# Issue #65/#121: only the active character of the team on turn may
@@ -366,10 +388,25 @@ func _control(delta: float) -> void:
 	# over once nothing useful is left.
 	if _tool_used and not _wants_retreat(distance):
 		direction = 0.0
+	# Issue #641: the achieved motion along the walking tangent BEFORE this
+	# tick's move() overwrites the velocity with fresh intent — pressing
+	# into a vertical wall zeroes it (the wall is floor for the physics
+	# now, and the slide response projects the speed into the surface),
+	# while a walkable incline keeps a cos-component of SPEED.
+	var achieved_tangent_speed := absf(velocity.dot(_aim_tangent))
+
 	# Issue #250 rework: walk in the gravity frame's tangent (see above) —
 	# the AI keeps its world-x heuristics, but the step itself follows the
 	# surface instead of launching the figure off it.
 	move(clampf(direction, -1.0, 1.0))
+
+	# Issue #641: blocked = still pushing while the achieved tangent speed
+	# stays collapsed for a beat — the perpendicular wall is floor for the
+	# physics now, so is_on_wall() alone would never wake the wall jump.
+	if direction != 0.0 and achieved_tangent_speed < _move_speed() * 0.1:
+		_blocked_time += delta
+	else:
+		_blocked_time = 0.0
 
 	# Jump when blocked or when the target is clearly above us.
 	# Issue #277 rework 2 ("the character is flying, but it must be
@@ -385,7 +422,7 @@ func _control(delta: float) -> void:
 	var target_above := (_target.global_position - global_position) \
 				.dot(_aim_grav) < -80.0
 	if _jump_left <= 0.0 and is_on_floor() \
-				and (is_on_wall() or target_above):
+				and (is_on_wall() or _blocked_time > 0.25 or target_above):
 		# Issue #202: jump must point AWAY from the floor — Character.jump.
 		if jump():
 			_jump_left = JUMP_COOLDOWN
@@ -634,7 +671,9 @@ func _pick_weapon(distance: float, height_diff: float = 0.0) -> void:
 	if distance <= SPEAR_RANGE_NPC:
 		# Issue #546: the melee band — spear thrust, baseball bat swing
 		# (BAT_RANGE) or a jackhammer grind down the adjacent enemy.
-		candidates = [3, 8, 5]
+		# Issue #656: the entrenching shovel joins the melee band — its
+		# weak hit digs cover out of the ground beside the enemy.
+		candidates = [3, 8, 5, 10]
 	elif distance <= SHOTGUN_CLOSE_NPC:
 		# Issue #221 keeps applying: at close range only flat/projectile
 		# weapons — never a blast that would self-harm. Issue #546 adds

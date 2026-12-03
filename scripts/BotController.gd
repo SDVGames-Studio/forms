@@ -53,10 +53,18 @@ static var _last_reset_frame: int = -1
 ## Issue #381: fixed observation layout. OBS_SLOTS enemies and OBS_SLOTS
 ## allies are reported every step — nearest first, missing figures pad
 ## with zeros — so the flat vector length never changes
-## (4 + 4*5 + 4*5 + 2 + 4 = 50 floats), whatever happens on the
-## battlefield. The trailing 4 are the issue #447 team block.
+## (4 + 4*6 + 4*5 + 2 + 4 = 54 floats), whatever happens on the
+## battlefield. Issue #658 appends a line-of-sight float to every ENEMY
+## slot (allies keep 5 features); the trailing 4 are the issue #447 team
+## block.
 const OBS_SLOTS := 4
 const FEATURES_PER_FIGURE := 5
+
+## Issue #658: world geometry that can occlude line of sight — layer 1 =
+## terrain (destructible + indestructible ground), layer 8 = borders.
+## Figures ride layers 2/8 but join the ray exclude list, so a figure
+## NEVER blocks another figure's LoS — only walls do.
+const LOS_MASK := 1 | 8
 
 ## Issue #381: normalization scales — the Level1.tscn arena half-extents
 ## (playable column 1152x752, same convention as TrainingBot.gd), so a
@@ -76,6 +84,14 @@ const JUMP_CD_MAX := 1.0
 ## speaks for the nearest alive figure in the current level.
 @export var figure_path: NodePath
 
+## Issue #688: production levels inject this controller at runtime and
+## let the match END on its win — the framework's auto reset (the
+## training/eval episode loop) would revive the field and call
+## TurnController.reset_game, replaying the level forever. Authored
+## training/eval scenes keep the default (true); the runtime injector
+## (GameConfig._inject_rl_bots) sets this to false.
+@export var auto_reset := true
+
 ## Issue #409: spawn snapshot — whose clean pose was captured, and where.
 ## The FIRST resolution of a figure happens at its clean starting state
 ## (the framework observes before any action is applied), so that pose
@@ -94,7 +110,8 @@ func get_obs() -> Dictionary:
 ## Issue #381: named observation groups, each a float Array with every
 ## value already normalized:
 ##   "own"       [hp_frac, shield, vel_x, vel_y]                 (4)
-##   "enemies"   OBS_SLOTS x [rel_x, rel_y, hp, vel_x, vel_y]   (20)
+##   "enemies"   OBS_SLOTS x [rel_x, rel_y, hp, vel_x, vel_y,
+##                            los]                              (24)
 ##   "allies"    OBS_SLOTS x [rel_x, rel_y, hp, vel_x, vel_y]   (20)
 ##   "cooldowns" [fire_frac, jump_frac]                          (2)
 ##   "team"      [focus_x, focus_y, team_hp, ally_enemy_ratio]   (4)
@@ -102,7 +119,9 @@ func get_obs() -> Dictionary:
 ## LOCAL frame (local +X = the figure's facing direction); see
 ## _local_position() / _local_velocity(). Forms has no AP stat, so the shield flag (issue #221: it blocks one
 ## hit) fills the protection slot next to HP. Every alive figure in the
-## level counts as visible — Forms has no fog or line-of-sight occlusion.
+## level counts as present; issue #658 adds per-enemy line of sight
+## (_los_visible below) — a world-geometry wall between the agents
+## occludes that enemy slot, figures themselves never do.
 func _collect_obs_parts() -> Dictionary:
 	var figure := _resolve_figure()
 	var origin: Vector2 = figure.global_position if figure != null else global_position
@@ -113,8 +132,8 @@ func _collect_obs_parts() -> Dictionary:
 	var frame: Node2D = figure if figure != null else self
 	return {
 		"own": _own_features(figure, frame),
-		"enemies": _team_features(_enemy_group(figure), origin, figure, frame),
-		"allies": _team_features(_ally_group(figure), origin, figure, frame),
+		"enemies": _team_features(_enemy_group(figure), origin, figure, frame, true),
+		"allies": _team_features(_ally_group(figure), origin, figure, frame, false),
 		"cooldowns": _cooldown_features(figure),
 		"team": _team_blackboard_features(figure, frame),
 	}
@@ -175,7 +194,11 @@ func _ally_group(figure: Node2D) -> String:
 ## `origin` stays a WORLD-space point — it only feeds the nearest-first
 ## sort (distance is frame-independent); the reported features go through
 ## the agent-local `frame` (issue #419).
-func _team_features(group_name: String, origin: Vector2, exclude: Node2D, frame: Node2D) -> Array:
+## Issue #658: `with_los` appends the line-of-sight float to every
+## reported slot — true for enemies, false for allies — and missing
+## slots pad to the same per-group width (six 0.0s vs five).
+func _team_features(group_name: String, origin: Vector2, exclude: Node2D,
+		frame: Node2D, with_los: bool) -> Array:
 	var rows: Array = []
 	var figs: Array = []
 	if is_inside_tree():
@@ -189,9 +212,9 @@ func _team_features(group_name: String, origin: Vector2, exclude: Node2D, frame:
 			return da < db)
 	for i in OBS_SLOTS:
 		if i < figs.size():
-			rows.append_array(_figure_features(figs[i], frame))
+			rows.append_array(_figure_features(figs[i], frame, with_los))
 		else:
-			for _j in FEATURES_PER_FIGURE:
+			for _j in FEATURES_PER_FIGURE + (1 if with_los else 0):
 				rows.append(0.0)
 	return rows
 
@@ -201,10 +224,49 @@ func _team_features(group_name: String, origin: Vector2, exclude: Node2D, frame:
 ## the arena half-extents, HP as a [0, 1] fraction, velocity by the shared
 ## run speed; all clamped to [-1, 1]. An enemy straight ahead reads
 ## rel_x > 0 at any agent rotation.
-func _figure_features(fig: Node2D, frame: Node2D) -> Array:
+## Issue #658: enemy slots append `los` — 1.0 (Visible) when a clear
+## world-geometry ray reaches the figure, 0.0 (Occluded) when a wall
+## stands in between; see _los_visible below.
+func _figure_features(fig: Node2D, frame: Node2D, with_los: bool) -> Array:
 	var rel := _norm_rel(_local_position(fig, frame))
 	var vel := _norm_vel(_local_velocity(fig.get("velocity"), frame))
-	return [rel.x, rel.y, _hp_frac(fig), vel.x, vel.y]
+	var rows := [rel.x, rel.y, _hp_frac(fig), vel.x, vel.y]
+	if with_los:
+		rows.append(_los_visible(frame, fig))
+	return rows
+
+## Issue #658: line of sight from the observing `frame` to `fig` — one
+## physics ray query against world geometry only (LOS_MASK = layers 1|8:
+## terrain + borders). Every figure RID joins the exclude list, so
+## figures never occlude each other: the flag answers exactly "is there
+## a WALL between us". 1.0 = Visible (ray reaches the enemy unobstructed
+## or no physics world is available), 0.0 = Occluded (terrain/border
+## caught the ray first). This is the wall-detection half of the
+## observation — the bots finally know whether shooting makes sense.
+func _los_visible(frame: Node2D, fig: Node2D) -> float:
+	if not is_inside_tree():
+		return 1.0
+	var params := PhysicsRayQueryParameters2D.create(
+		frame.global_position, fig.global_position, LOS_MASK, _figure_rids())
+	params.collide_with_bodies = true
+	params.collide_with_areas = false
+	var hit := get_world_2d().direct_space_state.intersect_ray(params)
+	return 0.0 if not hit.is_empty() else 1.0
+
+## Issue #658: RIDs of every living-field figure (both teams) — the ray
+## exclude list that keeps characters transparent to line-of-sight
+## queries. Figures ride layers 2/8 but exclusion is by object, so a
+## player body on layer 8 blocks exactly like it moves: never.
+func _figure_rids() -> Array[RID]:
+	var rids: Array[RID] = []
+	if not is_inside_tree():
+		return rids
+	for group in ["player_team", "enemy_team"]:
+		for fig in get_tree().get_nodes_in_group(group):
+			var body := fig as CollisionObject2D
+			if body != null:
+				rids.append(body.get_rid())
+	return rids
 
 ## Issue #419: world → agent-local transforms. The frame's local +X is its
 ## facing direction; positions go through Godot's to_local() (the inverse
@@ -370,6 +432,17 @@ const DANGER_TILE_PENALTY := -0.05    # §2.8: flat, per turn ended on a danger 
 # pays no outcome at all (truncation must not look like a victory).
 const EPISODE_WIN_REWARD := 0.50      # §2.9: own team is the sole surviving side
 const EPISODE_LOSS_REWARD := -0.50     # §2.9: own side wiped (draw included) or lost
+## Issue #654: §2.10 conservation upkeep — per still-unspent SCARCE
+## weapon at own-turn end. Deliberately upkeep-small (half of §2.4) so
+## one decisive railgun shot (§2.1 + §2.2 pay up to +0.80) always
+## outruns hoarding: the upkeep prices the weapon's opportunity cost,
+## it never forbids spending it.
+const SCARCE_WEAPON_SAVED_REWARD := 0.01
+## Issue #654: indices into WeaponInventory.WEAPONS of the weapons worth
+## saving — today exactly one, the railgun (WEAPON_RAILGUN = 6, the
+## 1-use-per-team RAILGUN_USES budget; every other weapon carries five
+## uses or is infinite, so none is scarce).
+const SCARCE_WEAPON_INDICES := [6]
 ## Issue #436: REWARD_SPEC §3's magnitude budget — every non-terminal
 ## per-step reward is inside [−1, +1] by construction and terminal steps
 ## clip to ±1.0 before logging. Derived from §3, not chosen freely (the
@@ -413,6 +486,11 @@ signal danger_tile_turn_end(applied: float)
 # reward signal.
 signal episode_won(applied: float)
 signal episode_lost(applied: float)
+## Issue #654: the §2.10 conservation upkeep event, declared for the
+## recipe system (REWARD_SPEC §4) — same payload contract as every other
+## reward signal: the signed delta actually added to `reward` when the
+## agent's own turn ends with the team's scarce weapon budget unspent.
+signal weapon_saved(applied: float)
 
 ## Issue #433: how much of this step's §2.1 cap / §2.6 floor budget is
 ## already spent — several hits inside ONE decision step amortize into
@@ -472,6 +550,7 @@ func get_reward_affordances() -> Dictionary:
 			"danger_tile_turn_end": "§2.8 — turn ended inside an enemy's clear line-of-fire band (−0.05)",
 			"episode_won": "§2.9 — episode ended with own team the sole surviving side (+0.50 terminal, #437)",
 			"episode_lost": "§2.9 — episode ended with own side wiped or outlived, draw included (−0.50 terminal, #437)",
+			"weapon_saved": "§2.10 — own turn ended with the team's scarce weapon (railgun) budget still unspent (+0.01 per scarce weapon per turn, #654)",
 		},
 	}
 
@@ -623,6 +702,9 @@ func _credit_damage(damage: int) -> void:
 	_step_damage_reward += bonus
 	reward += bonus
 	_log_reward_component("damage_dealt", bonus)
+	# Issue #659 (task 2): the visible reward trace the issue asks for —
+	# one line per landed hit, next to the ACTION EXECUTED trace.
+	print("COMBAT REWARD: damage_dealt +%.3f" % bonus)
 	damage_dealt.emit(bonus)
 
 ## Issue #433: §2.2 — flat kill bonus on the killing blow; the §2.1
@@ -631,6 +713,9 @@ func _credit_damage(damage: int) -> void:
 func _credit_kill() -> void:
 	reward += KILL_REWARD
 	_log_reward_component("enemy_killed", KILL_REWARD)
+	# Issue #659 (task 2): the kill trace — the reward/enemy_killed
+	# TensorBoard curve in console form for --viz runs.
+	print("COMBAT REWARD: enemy_killed +%.2f" % KILL_REWARD)
 	enemy_killed.emit()
 
 ## Issue #433: §2.6 — proportional friendly fire, floored per step so
@@ -732,6 +817,28 @@ func on_own_turn_ended() -> void:
 		reward += DANGER_TILE_PENALTY
 		_log_reward_component("danger_tile_turn_end", DANGER_TILE_PENALTY)
 		danger_tile_turn_end.emit(DANGER_TILE_PENALTY)
+	# Issue #654: §2.10 conservation upkeep — the turn passed with the
+	# team's scarce weapon still in the budget (option value preserved).
+	# A state audit like §2.8, not a command audit: it reads the live
+	# WeaponInventory ledger, so it needs no _has_ordered gate.
+	var saved := _scarce_weapons_saved(figure)
+	if saved > 0:
+		var applied := SCARCE_WEAPON_SAVED_REWARD * float(saved)
+		reward += applied
+		_log_reward_component("weapon_saved", applied)
+		weapon_saved.emit(applied)
+
+## Issue #654: how many of the team's SCARCE weapons still have unspent
+## uses, read from the live WeaponInventory budget (per-team ledger,
+## lazily created on first touch — the enemy side's ledger is as real as
+## the player's, so both bots audit their own team symmetrically).
+func _scarce_weapons_saved(figure: Node2D) -> int:
+	var team_id := TurnController.team_id_of(figure)
+	var saved := 0
+	for w in SCARCE_WEAPON_INDICES:
+		if WeaponInventory.weapon_uses_left(team_id, w) > 0:
+			saved += 1
+	return saved
 
 ## Issue #434: §2.5 — potential-based shaping: every decision step of
 ## the own turn pays ±0.10 × ΔΦ since the last evaluation, so a whole
@@ -876,6 +983,15 @@ func reset() -> void:
 	# state is empty afterwards.
 	TeamBlackboard.reset_blackboard()
 	pending_command = _idle_command()
+	# Issue #659: a fresh episode starts with no half-executed order and
+	# no turn edge — the executor re-arms at the next own turn.
+	_exec_active_last = false
+	_exec_command = _idle_command()
+	_exec_walked = 0.0
+	_exec_aimed = 0.0
+	_exec_fire_wait = 0.0
+	_exec_fired = false
+	_exec_failed = false
 	# Issue #433: a fresh episode restarts the per-step cap/floor budgets
 	# together with the rest of the controller's own state (the reward
 	# accumulator itself stays the framework's to clear).
@@ -902,7 +1018,10 @@ func reset() -> void:
 ## base reset_if_done() only clears core bookkeeping, which would leave a
 ## stale command and a battered figure behind at a reset_after boundary.
 func reset_if_done() -> void:
-	if get_done():
+	# Issue #688: an injected production bot never auto-resets — the
+	# level's win flow owns the scene change, and a reset here would
+	# revive the figures and restart the match mid-celebration.
+	if auto_reset and get_done():
 		reset()
 
 ## Issue #409: which figure reset() restores — the LINKED figure even
@@ -967,6 +1086,20 @@ func get_action_space() -> Dictionary:
 	# §2: move (6), aim (3), attack (11), target (4), tool (5) = 29 integer
 	# slots per decision step. Sizes are enum-driven so the declaration can
 	# never drift from the translation below.
+	# Issue #688: the DEPLOYED ncnn policy emits its heads ALPHABETICALLY
+	# (aim, attack, move, target, tool — the SB3 MultiDiscrete export order,
+	# the same convention the #506 deploy twin pinned for the previous net).
+	# Native inference slices the flat output per key in insertion order, so
+	# the NCNN_INFERENCE declaration must list the heads in that order;
+	# set_action() reads heads BY NAME, so actuation is order-independent.
+	if control_mode == ControlModes.NCNN_INFERENCE:
+		return {
+			"aim": {"size": AimCommand.size(), "action_type": "discrete"},
+			"attack": {"size": AttackCommand.size(), "action_type": "discrete"},
+			"move": {"size": MoveCommand.size(), "action_type": "discrete"},
+			"target": {"size": TargetCommand.size(), "action_type": "discrete"},
+			"tool": {"size": ToolCommand.size(), "action_type": "discrete"},
+		}
 	return {
 		"move": {"size": MoveCommand.size(), "action_type": "discrete"},
 		"aim": {"size": AimCommand.size(), "action_type": "discrete"},
@@ -989,6 +1122,13 @@ func get_action_space() -> Dictionary:
 ## observation enemy slot always name the same figure.
 func get_action_mask() -> Dictionary:
 	var visible := _visible_enemies_nearest_first()
+	# Issue #659: the budget owner of the attack heads — the resolved
+	# figure's team (an empty id only when nothing is resolved, in which
+	# case `visible` is empty too and every attack slot is illegal).
+	var mask_team_id := ""
+	var mask_figure := _resolve_alive_figure()
+	if mask_figure != null:
+		mask_team_id = TurnController.team_id_of(mask_figure)
 	var mask := {}
 	for key in get_action_space().keys():
 		var size: int = get_action_space()[key]["size"]
@@ -996,11 +1136,25 @@ func get_action_mask() -> Dictionary:
 		legal.resize(size)
 		legal.fill(true)
 		if key == "attack":
+			# Issue #659 (task 4): a firing slot is legal only while a
+			# visible enemy stands in reach AND the team can still PAY
+			# for that weapon — the budget-blind mask let the policy
+			# order slots Weapon._fire silently refused, burning the
+			# whole turn on an impossible input.
 			for i in range(1, size):
-				legal[i] = not visible.is_empty()
+				legal[i] = not visible.is_empty() \
+						and WeaponInventory.can_spend_weapon(mask_team_id, i - 1)
 		elif key == "target":
 			for k in range(1, size):
 				legal[k] = k <= visible.size()
+		elif key == "tool":
+			# Issue #659 (task 4): tool orders have no executor yet —
+			# every tool slot is ILLEGAL (only NONE) so the policy never
+			# spends a decision on an order the game would ignore. The
+			# head stays in the space (wire compatibility, ACTION_SPEC
+			# §2); execution lands with the tools follow-up.
+			for i in range(1, size):
+				legal[i] = false
 		mask[key] = legal
 	return mask
 
@@ -1145,6 +1299,190 @@ func _idle_command() -> Dictionary:
 		"target": TargetCommand.NONE,
 		"tool": ToolCommand.NONE,
 	}
+
+## ─────────────────────────────────────────────────────────────────────
+## Issue #659: TURN ACTION EXECUTION.
+## The #407/#607 execution model ends here: set_action() stores the
+## translated order in pending_command, and THIS per-physics-frame
+## executor actuates it while the controller's figure is the turn's
+## active member — the missing link behind the training report's
+## zero-combat / timeout_frac 1.0 symptom (the order was stored on
+## every decision step but nothing ever consumed it, so every turn of
+## an agent-owned figure burned the whole timer standing still).
+## The executor speaks the game's own actuation API — Character
+## move/aim/jump and Weapon npc_fire — exactly the Npc.gd scripted-AI
+## pattern, so cooldowns, shot quotas, team budgets, the weapon lock
+## and the post-shot turn handover all apply to the bot unchanged.
+
+## Issue #659: the aim gate — same tolerance the NPC AI fires through
+## (Npc.AIM_TOLERANCE).
+const EXEC_AIM_TOLERANCE := 0.12
+## Issue #659: seconds of the turn the walk order is applied for — a
+## full 3 s idle turn walks the whole arena; a bounded walk leaves the
+## policy fine control over positioning.
+const EXEC_WALK_DURATION := 1.2
+## Issue #659: seconds the aim head slews (≈ the full 0→VIEW_MAX sweep
+## at Stats.VIEW_SPEED) before the head counts as finished.
+const EXEC_AIM_DURATION := 0.6
+## Issue #659: max seconds to wait for the aim to converge onto the
+## attack target before firing anyway (a near-enough shot beats a
+## stalled turn).
+const EXEC_FIRE_GRACE := 1.0
+
+## Issue #659: executor state — the turn-start edge detector, the
+## order being executed this turn, and its per-head progress.
+var _exec_active_last := false
+var _exec_command: Dictionary = _idle_command()
+var _exec_walked := 0.0
+var _exec_aimed := 0.0
+var _exec_fire_wait := 0.0
+var _exec_fired := false
+var _exec_failed := false
+
+func _physics_process(delta: float) -> void:
+	# Issue #659: the executor tick — cheap, and it bails immediately
+	# whenever it is not this controller's figure acting.
+	var figure := _resolve_alive_figure()
+	var active: bool = figure != null \
+			and TurnController.active_team != "" \
+			and TurnController.active_member == figure \
+			and not TurnController.game_over \
+			and not TurnController.is_input_frozen()
+	if active and not _exec_active_last:
+		_begin_execution(figure)
+	_exec_active_last = active
+	if not active:
+		return
+	_actuate(figure, delta)
+
+## Issue #659 (task 1): the turn-start hook — consume the pending
+## order, trace it (the issue's explicit debug print), and run the
+## one-shot orders (jump, skip). Continuous orders (walk, aim, attack)
+## are applied per tick in _actuate().
+func _begin_execution(figure: Node2D) -> void:
+	_exec_command = consume_pending_command()
+	_exec_walked = 0.0
+	_exec_aimed = 0.0
+	_exec_fire_wait = 0.0
+	_exec_fired = false
+	_exec_failed = false
+	print("ACTION EXECUTED: ", _exec_command)
+	match int(_exec_command.get("move", MoveCommand.HOLD)):
+		MoveCommand.JUMP, MoveCommand.BACKFLIP:
+			# No backflip exists in the game's move set yet — the order
+			# degrades to its nearest valid neighbour, a plain jump
+			# (task 4: an unexecutable order must not waste the turn).
+			if figure.has_method("jump"):
+				figure.call("jump")
+		MoveCommand.SKIP_TURN:
+			TurnController.skip_turn(figure)
+			_exec_command = _idle_command()
+
+## Issue #659: per-tick actuation of the running turn's order. Every
+## head is applied independently (the action space's heads are
+## independent dimensions); once every ordered head is finished the
+## turn is handed back early instead of burning the timer — the
+## timeout_frac 1.0 half of the training report.
+func _actuate(figure: Node2D, delta: float) -> void:
+	var move_idx := int(_exec_command.get("move", MoveCommand.HOLD))
+	var aim_idx := int(_exec_command.get("aim", AimCommand.HOLD))
+	var attack_idx := int(_exec_command.get("attack", AttackCommand.HOLD_FIRE))
+
+	# AIM head — slew the view while the order says so.
+	var aiming := false
+	if aim_idx != AimCommand.HOLD and _exec_aimed < EXEC_AIM_DURATION:
+		var direction := 1.0 if aim_idx == AimCommand.UP else -1.0
+		figure.call("aim", direction * Stats.VIEW_SPEED * delta)
+		_exec_aimed += delta
+		aiming = true
+
+	# MOVE head — walk the ordered way for the bounded duration.
+	var walking := false
+	if (move_idx == MoveCommand.RIGHT or move_idx == MoveCommand.LEFT) \
+			and _exec_walked < EXEC_WALK_DURATION:
+		figure.call("move", 1.0 if move_idx == MoveCommand.RIGHT else -1.0)
+		_exec_walked += delta
+		walking = true
+
+	# ATTACK head — slew the view onto the target, then fire the
+	# ordered weapon slot through the game's own NPC fire path.
+	if attack_idx != AttackCommand.HOLD_FIRE and not _exec_fired \
+			and not _exec_failed:
+		_execute_attack(figure, attack_idx, delta)
+
+	# Turn economy: all ordered heads finished (jump/skip already ran
+	# at turn start) — hand the turn back now. skip_turn is a no-op
+	# once a committed shot started the post-shot handover.
+	var move_done: bool = move_idx == MoveCommand.HOLD \
+			or move_idx == MoveCommand.JUMP or move_idx == MoveCommand.BACKFLIP \
+			or move_idx == MoveCommand.SKIP_TURN \
+			or _exec_walked >= EXEC_WALK_DURATION
+	var attack_done: bool = attack_idx == AttackCommand.HOLD_FIRE \
+			or _exec_fired or _exec_failed
+	if move_done and not aiming and attack_done:
+		TurnController.skip_turn(figure)
+
+## Issue #659: the attack order — resolve the ordered target (falling
+## back to the nearest visible enemy when the ordered index expired),
+## slew the figure's view onto it, then fire the ordered WeaponInventory
+## slot. A fire that cannot happen at all (no weapon node, no target,
+## npc_fire refusal) DEGRADES to a finished turn (task 4) — never a
+## stall, never a wasted timer.
+func _execute_attack(figure: Node2D, attack_idx: int, delta: float) -> void:
+	_exec_fire_wait += delta
+	var weapon: Node = figure.get_node_or_null("Weapon")
+	if weapon == null or not weapon.has_method("npc_fire"):
+		_exec_failed = true
+		return
+	var target := _resolve_attack_target(
+			int(_exec_command.get("target", TargetCommand.NONE)))
+	if target == null:
+		_exec_failed = true
+		return
+	var desired := _aim_angle_at(figure, target)
+	var current := float(figure.get("view_angle"))
+	var slewed := move_toward(current,
+			clampf(desired, -Stats.VIEW_MAX, Stats.VIEW_MAX),
+			Stats.VIEW_SPEED * delta)
+	figure.set("view_angle", slewed)
+	if absf(desired - slewed) > EXEC_AIM_TOLERANCE \
+			and _exec_fire_wait < EXEC_FIRE_GRACE:
+		return  # still slewing onto the target
+	# Lock the selection to this figure for the rest of the turn — the
+	# held-weapon sync (Weapon._physics_process) would otherwise pull
+	# selected_weapon back to the team's UI slot before the shot.
+	WeaponInventory.lock_for(figure)
+	weapon.set("npc_target", target)
+	weapon.set("selected_weapon", attack_idx - 1)
+	_exec_fired = bool(weapon.call("npc_fire"))
+	if not _exec_fired:
+		_exec_failed = true
+
+## Issue #659: the ordered target — "target" index k names the k-th of
+## _visible_enemies_nearest_first() (the same list the mask and the
+## observation slots use). An expired index (the enemy died or left
+## reach since the decision) degrades to the nearest visible enemy;
+## nobody visible degrades to null (a failed, turn-ending order).
+func _resolve_attack_target(target_idx: int) -> Node2D:
+	var visible := _visible_enemies_nearest_first()
+	if target_idx >= 1 and target_idx <= visible.size():
+		return visible[target_idx - 1]
+	if not visible.is_empty():
+		return visible[0]
+	return null
+
+## Issue #659: the view angle that centres the aim on `target` — the
+## Npc.gd formula in the figure's own gravity frame (flat training
+## ground: the world frame), clamped by the fire path's VIEW_MAX.
+func _aim_angle_at(figure: Node2D, target: Node2D) -> float:
+	var to_target := target.global_position - figure.global_position
+	var grav := Vector2.DOWN
+	if figure.has_method("current_gravity"):
+		grav = figure.call("current_gravity")
+	var tangent := Vector2(grav.y, -grav.x)
+	var vertical := to_target.dot(grav)
+	var horizontal := absf(to_target.dot(tangent))
+	return atan2(-vertical, maxf(horizontal, 1.0))
 
 #func get_obs_space() -> Dictionary:
 #	# Override only for complex obs (images, multiple keys). The base class derives

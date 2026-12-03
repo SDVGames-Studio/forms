@@ -32,6 +32,7 @@ const ACTION_LABELS: Dictionary = {
 	"tool_2": "Tool 2",
 	"tool_3": "Tool 3",
 	"tool_4": "Tool 4",
+	"tool_5": "Tool 5",
 }
 
 const LISTEN_TEXT := "Press a key…"
@@ -65,6 +66,13 @@ var _key_buttons: Dictionary = {}
 func _ready() -> void:
 	# Main-menu spec §9 (M4 hardening): adapt to the viewport width.
 	MenuAdapt.apply(self)
+
+	# Issue #648: footer version tracks application/config/version
+	# (single source of truth with the main menu footer).
+	var version_label := get_node_or_null("Footer/VersionLabel") as Label
+	if version_label != null:
+		version_label.text = "v%s" % ProjectSettings.get_setting(
+			"application/config/version", "0.0.0")
 	# Issue #304 (rework, #348 template): when opened on top of the in-game
 	# settings overlay the game stays visible behind the shared shadow dim
 	# — the same dim the pause panel casts — instead of the standalone

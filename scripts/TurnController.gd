@@ -27,9 +27,6 @@ const BotController := preload("res://scripts/BotController.gd")
 ## animation, issue #194) — played by _check_win when the real finish
 ## condition hits: exactly one team left standing.
 const CELEBRATION_SCRIPT := preload("res://scripts/Celebration.gd")
-## Issue #614: where a finished level goes when it authored no chain
-## (LevelConfig.next_scene is empty) — back to the Main menu.
-const DEFAULT_NEXT_SCENE := "res://scenes/Main.tscn"
 
 ## Issue #192: default fallback; the configured value lives in
 ## GameConfig.turn_time (level configuration menu).
@@ -88,6 +85,11 @@ const ROUND_DROP_CHANCE := 0.25
 
 var _level: Node = null
 var _turn_left := 0.0
+## Issue #653: the current turn's number since the level began
+## (1 = the level's first turn) — shown in the central top banner and
+## the debug OSD via turn_number(). Counted once per _begin_turn, so
+## teams skipped while dead never inflate the number.
+var _turn_number := 0
 ## Issue #191: multi-team turn order. A team id is "player" for the player
 ## team; when the level has exactly ONE AI team it keeps the legacy id
 ## "enemy", otherwise each AI team color gets its own "enemy:<color>" id.
@@ -405,6 +407,7 @@ func _on_level_changed() -> void:
 		_switch_wait = 0.0
 		_stall_wait = 0.0
 		_round = 1
+		_turn_number = 0
 		_teams = []
 		_color_to_id = {}
 		_human_teams = {}
@@ -423,6 +426,12 @@ func reset_game() -> void:
 	_roll_wait = 0.0
 	_switch_wait = 0.0
 	_start_round()
+
+
+## Issue #653: the current turn's number for the UI — 1 on the level's
+## first turn, 0 while no turn has begun yet (outside levels).
+func turn_number() -> int:
+	return _turn_number
 
 
 ## Issue #191: the id of the team a figure belongs to.
@@ -567,6 +576,8 @@ func _start_round() -> void:
 	_stall_wait = 0.0
 	# Issue #364: a fresh game starts at round 1 — items drop from round 2.
 	_round = 1
+	# Issue #653: a fresh game also restarts the turn numbering.
+	_turn_number = 0
 	active_team = ""
 	active_member = null
 	_build_ui()
@@ -681,6 +692,8 @@ func _begin_turn(team: String) -> void:
 		return
 	active_team = team
 	_switching = false
+	# Issue #653: count the turn — 1 on the level's first turn.
+	_turn_number += 1
 	# Issue #244: a fresh turn clears the expired-timer wait state.
 	_timer_wait = false
 	# Issue #104: a fresh turn always starts with switching unlocked.
@@ -848,6 +861,14 @@ func _team_color(team: String) -> Color:
 ## actually painted with, not by a hard-coded level-independent name —
 ## a green team must never be announced as "PINK TEAM".
 func _team_name(team: String) -> String:
+	return "%s TEAM" % _team_color_name(team)
+
+
+## Issue #194 rework (owner, 2026-11-27): the celebration banner says
+## "<Teamname> team wins!" — the color word of the winning team (this
+## is a team deathmatch), without the " TEAM" suffix the turn/wins
+## banners append. Shares the color matching of _team_name().
+func _team_color_name(team: String) -> String:
 	var c := _team_color(team)
 	# Issue #521: multi-team ids ("enemy:<color>") are not authored in
 	# TEAM_NAMES — the COLOR_NAMES loop below names every team by its
@@ -859,7 +880,7 @@ func _team_name(team: String) -> String:
 		var d: float = pow(c.r - pc.r, 2.0) + pow(c.g - pc.g, 2.0) + pow(c.b - pc.b, 2.0)
 		if d < best_d:
 			best_d = d
-			best = "%s TEAM" % entry[0]
+			best = str(entry[0])
 	return best
 
 
@@ -911,36 +932,39 @@ func _check_win() -> void:
 			_hint_label.text = HINT_SPECTATE
 	_update_controls_visibility()
 	# Issue #614: the Finish trigger area is GONE — the level's real
-	# finish (one team left standing) now plays the celebration overlay
-	# and then advances to the level's authored next scene (LevelConfig.
-	# next_scene, Main menu fallback). A DRAW (nobody left) keeps the
-	# plain spectate ending above — there is no winner to celebrate.
+	# finish (one team left standing) now plays the celebration overlay.
+	# Issue #701 rework: NOTHING auto-follows the overlay — no new game
+	# may begin by itself, and the Main menu is not forced either: the
+	# finished level stays on screen for spectate, and the player exits
+	# with the standard in-game menu (ESC -> Main Menu) whenever he
+	# wants. A DRAW (nobody left) keeps the same plain spectate ending
+	# above — there is no winner to celebrate.
 	# The gate on current_scene keeps bot environments out: eval_match
 	# and the training scene instance their levels UNDER a driver scene,
 	# and their episodes must end on their own flow, not a scene change.
 	if alive_teams.size() == 1 and not _win_celebrated \
 				and get_tree().current_scene == _level:
 		_win_celebrated = true
-		_celebrate_and_advance()
+		_celebrate_win(alive_teams[0])
 
 
 ## Issue #614: the finish sequence that replaced the Finish trigger
-## area — celebration overlay first (the same animation the trigger
-## used, issue #194), then the level's next scene with its own music
-## (issue #463 — play_for_level stops on menu paths).
-func _celebrate_and_advance() -> void:
-	var next: String = String(_level.get("next_scene"))
-	if next.is_empty():
-		next = DEFAULT_NEXT_SCENE
+## area — the celebration overlay (the same animation the trigger
+## used, issue #194). Issue #701 rework: NOTHING follows the overlay —
+## neither a new game (the old authored next_scene chain) nor the
+## forced return to the Main menu. The finished level simply STAYS on
+## screen in the spectate state _check_win already set up (issue #222:
+## game_over, live camera, spectate hint) while the celebration plays
+## and after it ends; the player leaves through the standard in-game
+## menu (ESC -> Main Menu, issues #31/#211) — no new tools were added.
+## Issue #194 rework (owner, 2026-11-27): the banner names the WINNING
+## team — "<Teamname> team wins!" — instead of the generic "Level
+## Complete!" (this is a team deathmatch, the winner is who matters).
+func _celebrate_win(winner: String) -> void:
 	var celebration: CanvasLayer = CELEBRATION_SCRIPT.new()
+	celebration.message = "%s team wins!" % _team_color_name(winner)
 	add_child(celebration)
 	await celebration.finished
-	# The player may quit to the menu while the overlay plays — the
-	# advance only fires while the finished level is still on screen.
-	if not is_instance_valid(_level) or get_tree().current_scene != _level:
-		return
-	MusicManager.play_for_level(next)
-	get_tree().change_scene_to_file(next)
 
 
 func _build_ui() -> void:
@@ -1099,7 +1123,8 @@ func _update_label() -> void:
 	var team_name: String = _team_name(active_team)
 	# Issue #165/#167: the banner names the team by its actual scene-
 	# authored color and is painted in that team color.
-	_label.text = "%s TURN — %d s" % [team_name, ceili(_turn_left)]
+	# Issue #653: the banner leads with the turn number.
+	_label.text = "Turn %d — %s TURN — %d s" % [_turn_number, team_name, ceili(_turn_left)]
 	_label.add_theme_color_override("font_color", _team_color(active_team))
 	_update_hint()
 

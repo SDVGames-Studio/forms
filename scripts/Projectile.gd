@@ -27,6 +27,7 @@ const EXPLOSION_SOUND := preload("res://assets/audio/explosions/explosion.wav")
 ## projectile owns its player so simultaneous blasts never cut each
 ## other short; it is freed together with the projectile.
 var _explosion_player: AudioStreamPlayer
+var _exploded := false
 
 
 func setup(p_type: int, p_velocity: Vector2, p_damage: int, p_lifetime: float, p_size: Vector2, p_color: Color, p_blast_radius: float = 0.0) -> void:
@@ -64,6 +65,21 @@ func _ready() -> void:
 	visual.color = _color
 	add_child(visual)
 
+	# Issue #680 part 3b (#717): the LAUNCH — a pellet leaves the muzzle
+	# already turned along its flight and briefly STRETCHED along the
+	# velocity (classic motion stretch), easing back to 1:1 over a
+	# fraction of a second. Data: ProjectileTrail.STYLES. Visual only —
+	# the collision shape, velocity and damage are untouched. The scale
+	# is set DIRECTLY at spawn so the very first rendered frame is the
+	# stretch peak (a .from() tween can step past it on a slow frame).
+	if type == Type.PELLET and velocity.length_squared() > 1.0:
+		visual.pivot_offset = _size / 2.0
+		visual.rotation = velocity.angle()
+		visual.scale = ProjectileTrail.launch_stretch("pellet")
+		var tween := visual.create_tween()
+		tween.tween_property(visual, "scale", Vector2.ONE,
+				ProjectileTrail.launch_stretch_time("pellet"))
+
 	# Issue #368: lighting effect — every shot carries a soft light that
 	# travels with it (bigger for the explosive types).
 	add_child(ShotLight.create(_color,
@@ -84,24 +100,18 @@ func _physics_process(delta: float) -> void:
 	if type == Type.GRENADE:
 		velocity.y += 1200.0 * delta
 	global_position += velocity * delta
-	if not _visible_world_rect().grow(100.0).has_point(global_position):
-		queue_free()
-
-
-## Issue #274: get_viewport_rect() is in CANVAS (screen) coordinates while
-## global_position is in WORLD coordinates — with the camera anywhere off
-## the world origin (it follows the figures) and figures beyond the first
-## screen of the map (the reworked levels put them at x up to ~2600), a
-## pellet failed that check on its very first frame: the shotgun's shot
-## was counted but no bullet ever became visible. The visible rect is
-## transformed into world space here, so only projectiles truly beyond
-## the camera's view (plus a small margin) are culled.
-func _visible_world_rect() -> Rect2:
-	var to_world := get_viewport().get_canvas_transform().affine_inverse()
-	var rect := get_viewport().get_visible_rect()
-	var corner_a := to_world * rect.position
-	var corner_b := to_world * (rect.position + rect.size)
-	return Rect2(corner_a, corner_b - corner_a)
+	# Issue #274 v2 ("same bug again", 2026-11-26): there is deliberately
+	# NO camera-view cull here. The v1 fix kept one but made it camera-
+	# aware — and that still freed a pellet the moment it was born or flew
+	# outside the CURRENT view: the shared camera starts in the free GLOBAL
+	# mode (#617) and the player's pan persists (#212), so figures routinely
+	# fire from outside the view (Team2 stages at x ~1880-2060 on Level2
+	# while the GLOBAL view ends at x ~576), and a zoomed-in or panned view
+	# cuts a pellet's 450 px flight mid-air. Result: shot counted, pellets
+	# gone with no hit anywhere — the exact #274 symptom. Projectiles are
+	# NOT view objects: they die on their own lifetime fuse (_on_expire),
+	# on a body hit (_on_body_entered) or on detonation, wherever the
+	# camera happens to look.
 
 
 func _on_expire() -> void:
@@ -139,10 +149,31 @@ func _on_body_entered(body: Node2D) -> void:
 ## sound. Fixed 1.0 pitch — blasts are one-per-projectile, so the
 ## rapid-fire pitch variation the skill allows does not apply.
 func _play_explosion_sound() -> void:
+	if _explosion_player == null or _explosion_player.stream == null:
+		return
+	# Issue #686 (same re-homing ProjectileBody._play_blast_sound got
+	# in #475): the detonation is deferred, so the sound can start one
+	# step before the body's queue_free() — re-home the player to the
+	# level first or the sound is cut to a single frame.
+	if get_parent() != null:
+		_explosion_player.reparent(get_parent())
+		_explosion_player.finished.connect(_explosion_player.queue_free)
 	_explosion_player.play()
 
 
 func _explode() -> void:
+	if _exploded:
+		return
+	_exploded = true
+	# Issue #686: contact detonation fires inside the physics callback
+	# (body_entered, while the space is still flushing queries); carving
+	# ground there adds collision shapes mid-flush, which Godot rejects
+	# with "Can't change this state while flushing queries". The real
+	# detonation runs one deferred step later, outside the flush.
+	_explode_now.call_deferred()
+
+
+func _explode_now() -> void:
 	# Owner task 2026-11-11: the explosion sound plays from the real
 	# blast entry path — ground carving, area damage and chain reactions
 	# all happen below while the sound runs.
@@ -178,4 +209,9 @@ func _explode() -> void:
 	if blast_radius > 0.0 and get_parent() != null:
 		ShotLight.flash(get_parent(), global_position,
 			Color(1.0, 0.8, 0.4), blast_radius * 1.6, 3.0, 0.4)
+		# Issue #718 (roadmap part 3c): the cartoon fireball layered on
+		# top of the glow — bold outlines and flat vivid fills in the
+		# weapon-art language, peak radius below the blast radius so the
+		# gameplay information around the blast stays readable.
+		CartoonBlast.pop(get_parent(), global_position, blast_radius)
 	queue_free()

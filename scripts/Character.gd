@@ -31,6 +31,10 @@ const BAR_WIDTH := Stats.BAR_WIDTH
 const BAR_HEIGHT := Stats.BAR_HEIGHT
 const VIEW_SPEED := Stats.VIEW_SPEED
 const VIEW_MAX := Stats.VIEW_MAX
+## Weapon slot order (Weapon.gd's fire dispatch): 5 = jackhammer,
+## 10 = entrenching shovel (#656).
+const WEAPON_SLOT_JACKHAMMER := 5
+const WEAPON_SLOT_SHOVEL := 10
 
 ## Issue #161/#611: health changes are observable — the HUD (and the
 ## tests) listen for the updated health/max pair.
@@ -55,6 +59,14 @@ var health: int = MAX_HEALTH
 ## it. Every figure shields the same way, player's or computer's.
 var shielded := false
 var _shield_rect: ColorRect
+
+## Issue #718 (roadmap part 3c): the comic hit star — a small cartoon
+## "pow" burst pops at the figure the moment damage lands. Rate-
+## limited per figure: the continuous grinders (jackhammer, saw) deal
+## damage in many small chunks per second, and the star must read as
+## a steady rain of hits, not a strobe.
+const HIT_STAR_MIN_INTERVAL_MSEC := 380
+var _msec_last_hit_star := -1000000
 
 ## Issue #67: character's view (aim) angle in radians, 0 = horizontal.
 ## Positive raises the view, negative lowers it. Controlled with the
@@ -89,6 +101,12 @@ var _bar_fill: ColorRect
 ## visual Node that bends the body visual from this figure's movement
 ## state (see CharacterAnimator.gd). Never touches physics or input.
 var _animator: CharacterAnimator = null
+
+## Issue #700: the walk axis the brain last commanded along the gravity
+## frame's tangent (move()'s clamped argument; 0.0 = planted). Weapon
+## faces the figure by this COMMAND, not by the physical velocity —
+## only the player/computer can turn a figure to the opposite side.
+var _walk_command := 0.0
 
 ## Issue #151: health 0 means DEAD — flagged immediately so win checks
 ## stop counting this figure before its death animation frees the node.
@@ -127,6 +145,16 @@ func current_tangent() -> Vector2:
 	return _aim_tangent
 
 
+## Issue #700: the walk axis the brain last commanded through move()
+## (0.0 = planted). The figure's facing (Weapon._facing) follows THIS,
+## never the raw velocity — on curved ground move_and_slide's slide
+## after a key release leaves a one-tick BACKWARDS tangential velocity
+## and the figure turned on its own. Ground shape never flips a figure;
+## only a player/computer walk order may.
+func walk_command() -> float:
+	return _walk_command
+
+
 ## Issue #518 rework: refresh the gravity frame right after a DISCRETE
 ## position jump (teleport) instead of waiting for the next physics tick,
 ## so same-frame consumers (aim, sight) see the destination's frame. The
@@ -145,6 +173,16 @@ func reanchor_gravity_frame() -> void:
 	FigurePose.align_to_gravity(self, grav)
 
 
+## Issue #641: the walkable-surface rule from Stats — a surface whose
+## angle with the gravity vector is under 135° counts as FLOOR, not wall,
+## so a figure walks up and down steep inclines (and jumps off them)
+## instead of grinding to a halt against the engine's default 45° limit.
+## The snap length keeps it glued to the surface while descending.
+func _enter_tree() -> void:
+	floor_max_angle = Stats.FLOOR_MAX_ANGLE
+	floor_snap_length = Stats.FLOOR_SNAP_LENGTH
+
+
 ## Issue #611: the shared figure tick — the gravity frame refresh, the
 ## fall acceleration and the slide live HERE, once, for every figure.
 ## What the figure DOES with them comes from the controller side via
@@ -154,10 +192,30 @@ func _physics_process(delta: float) -> void:
 	if _dead:
 		return
 	_refresh_gravity_frame()
-	if not is_on_floor():
+	if not _floor_supports():
 		velocity += _aim_grav * GRAVITY * delta
 	_control(delta)
 	move_and_slide()
+
+
+## Issue #746: "on floor" alone is not "supported". The #641 walkable
+## rule (floor_max_angle = 135°) also counts VERTICAL WALLS and
+## overhangs as floor, so a figure SHOVED into a cliff face (the bat
+## launch or the jackhammer push) reports is_on_floor() while hanging
+## in mid-air: gravity never resumed, the residual push velocity kept
+## sliding it up the wall face and it froze against overhangs — the
+## pushed figure appeared to fly through the ground. A contact
+## supports the figure only when its normal really points against the
+## local gravity — see Stats.FLOOR_SUPPORT_EPS: the threshold must sit
+## above the gravity field's floating-point noise (a vertical wall's
+## dot is ±1e-6, not a clean 0), otherwise the shoved figure hangs on
+## the face exactly as before. A true wall/overhang contact keeps
+## gravity on, so the shoved figure slides back down to real ground
+## instead of riding the cliff face.
+func _floor_supports() -> bool:
+	if not is_on_floor():
+		return false
+	return get_floor_normal().dot(-_aim_grav) > Stats.FLOOR_SUPPORT_EPS
 
 
 ## Issue #293: the gravity field is no longer configured separately
@@ -230,6 +288,11 @@ func _build_health_bar() -> void:
 	# Issue #178: named so the team shape/color passes skip it.
 	background.name = "HealthBarBackground"
 	background.z_index = Stats.HP_Z
+	# Issue #690 rework 4: a figure-attached overlay never intercepts
+	# the mouse (the Shield bubble's convention) — a STOP bar would eat
+	# clicks in the strip above a figure that the Talk pick's tolerant
+	# click ring covers.
+	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	background.offset_left = -BAR_WIDTH / 2.0
 	background.offset_top = -44.0
 	background.offset_right = BAR_WIDTH / 2.0
@@ -238,8 +301,20 @@ func _build_health_bar() -> void:
 	add_child(background)
 
 	_bar_fill = ColorRect.new()
+	_bar_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# Issue #726: full-rect anchors make the fill's offsets measure from
+	# the background's own edges — the 1 px inset (offsets 1, 1, -1, -1)
+	# only works with them. Without anchor_right/anchor_bottom = 1 the
+	# fill's height collapsed to zero (offset_bottom -1 landed ABOVE its
+	# top edge), the fill turned invisible and the bar read as an empty
+	# dark line with no HP in it.
+	_bar_fill.anchor_left = 0.0
+	_bar_fill.anchor_top = 0.0
+	_bar_fill.anchor_right = 1.0
+	_bar_fill.anchor_bottom = 1.0
 	_bar_fill.offset_left = 1.0
 	_bar_fill.offset_top = 1.0
+	_bar_fill.offset_right = -1.0
 	_bar_fill.offset_bottom = -1.0
 	_bar_fill.color = _bar_fill_color(1.0)
 	background.add_child(_bar_fill)
@@ -253,15 +328,25 @@ func _update_bar() -> void:
 	DebugInfo.update_hp(self, health, MAX_HEALTH)
 	var inner_width := BAR_WIDTH - 2.0
 	var ratio := float(health) / float(MAX_HEALTH)
-	_bar_fill.offset_right = 1.0 + inner_width * ratio
+	# Issue #726: the remaining HP fills the middle of the bar. Full
+	# health paints the whole inner width; damage shrinks the fill
+	# symmetrically from both edges toward the centre (never anchored
+	# to one side). The symmetric offsets keep the fill centred in the
+	# background whatever the ratio.
+	var edge: float = (BAR_WIDTH - inner_width * ratio) / 2.0
+	_bar_fill.offset_left = edge
+	_bar_fill.offset_right = -edge
 	_bar_fill.color = _bar_fill_color(ratio)
 
 
-## Issue #611: the bar fill's color policy — the player-side bar turns
-## red as health drops (issue #6 heritage); computer figures keep their
-## team color (issue #60 heritage). One hook, both looks, no copies.
-func _bar_fill_color(ratio: float) -> Color:
-	return Color(0.75 - 0.5 * ratio, 0.25 + 0.5 * ratio, 0.3, 1)
+## Issue #726: the HP fill is red — full health paints the full bar
+## red, and damage shrinks it from the edges to the centre. (Supersedes
+## the issue #6 green-at-full-health look: a green bar read as "no HP".)
+## Issue #726 rework: the fill is red for EVERY figure — computer
+## figures too; the old #60 Npc team-color override is gone (a team-
+## colored bar read as "this figure has no HP").
+func _bar_fill_color(_ratio: float) -> Color:
+	return Color(0.85, 0.15, 0.15, 1)
 
 
 ## Issue #521: rename the figure after the level was staged — the name
@@ -335,6 +420,12 @@ func take_damage(amount: int, attacker: Node2D = null) -> void:
 	# the figures never manage it.
 	BotController.credit_combat_reward(attacker, self, amount)
 	_hit_flash()
+	# Issue #718 (roadmap part 3c): the comic hit star — every figure
+	# pops one small cartoon burst where the damage lands, so a hit is
+	# readable at a glance even without the debug damage numbers. One
+	# shared effect for every damage source (pellet, melee, blast);
+	# the rate limit inside keeps grinder ticks from strobing it.
+	_pop_hit_star(amount)
 	# Issue #559: the hit shows on the FACE too — a short SURPRISED
 	# flinch (purely visual; the animator restores the resting face).
 	if _animator != null:
@@ -355,6 +446,23 @@ func take_damage(amount: int, attacker: Node2D = null) -> void:
 		_die()
 	health_changed.emit(health, MAX_HEALTH)
 	_update_bar()
+
+
+## Issue #718 (roadmap part 3c): pop the comic hit star (see
+## take_damage). The star rides the level root, not the figure, so it
+## never rotates with the gravity frame and never dies with the node.
+func _pop_hit_star(amount: int) -> void:
+	var now := Time.get_ticks_msec()
+	if now - _msec_last_hit_star < HIT_STAR_MIN_INTERVAL_MSEC:
+		return
+	_msec_last_hit_star = now
+	var parent := get_parent()
+	if parent == null:
+		return
+	# Bigger hits read bigger: 1-2 chunk damage ticks stay small, a
+	# 30+ point hit gets a star that reads across the screen.
+	CartoonBlast.pop_hit(parent, global_position,
+			clampf(float(amount) / 18.0, 0.75, 1.7))
 
 
 ## Issue #186: figures flash on damage exactly alike — blast visuals
@@ -443,6 +551,9 @@ func _on_dying() -> void:
 ## survives — the exact old "stand" behavior).
 func move(horizontal_axis: float) -> void:
 	var axis := clampf(horizontal_axis, -1.0, 1.0)
+	# Issue #700: record the commanded walk axis — the facing source
+	# (see walk_command).
+	_walk_command = axis
 	velocity = _aim_tangent * axis * _move_speed() \
 			+ _aim_grav * velocity.dot(_aim_grav)
 
@@ -457,8 +568,32 @@ func _move_speed() -> float:
 ## Slew the view (aim) angle by `delta_angle` radians — positive raises
 ## the muzzle away from the floor, negative lowers it — clamped to
 ## ±VIEW_MAX. The weapon faces aim_dir(), so the whole arsenal follows.
+## Issue #682: the jackhammer and the entrenching shovel are the
+## exceptions — they must be able to point STRAIGHT DOWN so the
+## wielder can dig a shaft UNDER itself (entrench, Worms-style).
+## While the jackhammer is the selected weapon — or a drill is already
+## running and being steered by the aim keys — the clamp widens to the
+## full vertical; issue #682 rework: the entrenching shovel is a
+## DISTINCT tool with the same need, so it gets the widened clamp too
+## (its dig bore opens 12 px ahead along the aim, see Weapon's
+## _shovel_dig). Every other weapon keeps the ±VIEW_MAX limit.
 func aim(delta_angle: float) -> void:
-	view_angle = clampf(view_angle + delta_angle, -VIEW_MAX, VIEW_MAX)
+	view_angle = clampf(view_angle + delta_angle, -_view_max(), _view_max())
+
+
+## Issue #682: the live view-angle limit — PI/2 (straight down/up along
+## the gravity frame) with the jackhammer selected or drilling, the
+## entrenching shovel selected (#682 rework — a distinct tool that
+## digs the same under-the-feet shaft), the arsenal-wide
+## Stats.VIEW_MAX otherwise.
+func _view_max() -> float:
+	var weapon := get_node_or_null("Weapon")
+	if weapon != null and weapon.has_method("is_drilling"):
+		var slot: int = weapon.get("selected_weapon")
+		if slot == WEAPON_SLOT_JACKHAMMER or slot == WEAPON_SLOT_SHOVEL \
+				or weapon.is_drilling():
+			return PI / 2.0
+	return VIEW_MAX
 
 
 ## Jump away from the floor along the CURRENT gravity frame
