@@ -29,6 +29,10 @@ TurnController="*res://scripts/TurnController.gd"
 MusicManager="*res://scripts/MusicManager.gd"
 TrainingBoot="*res://scripts/TrainingBoot.gd"
 
+[internationalization]
+
+locale/translations=PackedStringArray("res://assets/localization/strings.en.translation", "res://assets/localization/strings.ru.translation")
+
 [display]
 
 window/stretch/mode="canvas_items"

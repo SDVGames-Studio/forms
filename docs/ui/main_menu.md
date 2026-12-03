@@ -249,6 +249,16 @@ Requirements:
 - Sensible defaults keep today's authored mix (Master 100%, Music 50%, SFX 100%).
 - The category stays available on touch devices.
 
+### 6.7 Language
+
+The language screen (issue #637) switches the interface language between English and Russian:
+
+- English / Русский toggles in one group; the pressed one is the active language.
+- The choice applies at once and persists in `settings.cfg` (`language`, stored as a Godot locale code).
+- Translations live in `assets/localization/strings.csv` (imported to `.translation` files, registered in `project.godot`); scene texts are the translation keys, so newly instanced screens translate themselves.
+- A live switch re-shapes every open Control (`NOTIFICATION_TRANSLATION_CHANGED`), including the in-game settings overlay (issue #304).
+- The category stays available on touch devices.
+
 ## 7. Navigation and state management
 
 Implement menu navigation using the existing project architecture.

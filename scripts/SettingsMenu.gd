@@ -40,6 +40,7 @@ const SHADOW_COLOR := Color(0.05, 0.03, 0.1, 0.75)
 @onready var _hotkeys_button: Button = %HotkeysButton
 @onready var _graphics_button: Button = %GraphicsButton
 @onready var _audio_button: Button = %AudioButton
+@onready var _language_button: Button = %LanguageButton
 @onready var _debug_button: Button = %DebugButton
 @onready var _back_button: Button = %BackButton
 ## Issue #348: the screen follows the main-menu template (MenuBackground
@@ -83,6 +84,9 @@ func _ready() -> void:
 	# Issue #472: the audio screen — visible on every device (audio
 	# settings are as meaningful on touch devices as on desktop).
 	_audio_button.pressed.connect(_on_audio_pressed)
+	# Issue #637: the language screen — the interface language applies
+	# to every device, so the button stays visible everywhere.
+	_language_button.pressed.connect(_on_language_pressed)
 	# Owner decision Q1: the debug switches live under their own category.
 	_debug_button.pressed.connect(_on_debug_pressed)
 	_back_button.pressed.connect(_on_back_pressed)
@@ -117,6 +121,13 @@ func _on_audio_pressed() -> void:
 	if _open_submenu("res://scenes/menus/AudioMenu.tscn"):
 		return
 	get_tree().change_scene_to_file("res://scenes/menus/AudioMenu.tscn")
+
+
+## Issue #637: open the language screen (English / Русский).
+func _on_language_pressed() -> void:
+	if _open_submenu("res://scenes/menus/LanguageMenu.tscn"):
+		return
+	get_tree().change_scene_to_file("res://scenes/menus/LanguageMenu.tscn")
 
 
 ## Owner decision Q1 (2026-11-06): open the debug settings screen — the
