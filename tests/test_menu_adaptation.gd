@@ -6,6 +6,9 @@ extends Node
 ## yield their space, nav buttons slim) and restores the desktop look
 ## at the base width; no template screen pollutes the gameplay "level"
 ## group. Headless asserts layout STATE, not rendered pixels.
+## Issue #757 adds regression asserts: the title label's minimum width
+## carries its text width (clip_text alone collapsed it to ~zero and
+## cropped the brand title on every canvas class with room to spare).
 ##
 ## Run headless: godot --headless res://tests/test_menu_adaptation.tscn
 ## Exit code 0 = pass; the printed ADAPT ok= verdict is authoritative.
@@ -30,7 +33,7 @@ class MenuAdaptDriver extends Node:
 		"res://scenes/menus/HotkeysMenu.tscn",
 		"res://scenes/menus/DebugMenu.tscn",
 		"res://scenes/menus/GraphicsMenu.tscn",
-		"# LevelConfigMenu left the #348 template family in the issue #647
+		# LevelConfigMenu left the #348 template family in the issue #647
 		# rework (brand is a top header, form beside the teams panel — no
 		# Columns/Nav brand+nav shape to adapt), so it is not asserted here.
 		"res://scenes/menus/AudioMenu.tscn",
@@ -72,6 +75,16 @@ class MenuAdaptDriver extends Node:
 		print("ADAPT desktop=", desktop_ok)
 		ok = ok and desktop_ok
 
+		# --- Issue #757: the title is never cropped while the layout has
+		# room — clip_text collapses a Label's minimum width, so the
+		# brand column used to stay at the accent rule's 260 px and
+		# "FORMS" rendered as "FORM". The title now carries its text
+		# width as its minimum, capped by the layout budget. ---
+		var title: Label = main.get_node("Layout/Columns/Brand/Title")
+		var title_unclipped: bool = _title_fits(title)
+		print("ADAPT title_unclipped=", title_unclipped)
+		ok = ok and title_unclipped
+
 		# --- Small-landscape adaptation on Main (640 px class). ---
 		MenuAdapt.apply(main, 640.0)
 		var small_ok: bool = _margins_of(main) == 40 \
@@ -80,15 +93,39 @@ class MenuAdaptDriver extends Node:
 			and main.get_node(
 				"Layout/Columns/Nav").get_child(
 				0).custom_minimum_size.x == 264
+		# Issue #757: the compact brand keeps REAL width (it used to
+		# collapse to ~1 px and hide the title completely).
+		var compact_ok: bool = title.custom_minimum_size.x > 100.0
+		print("ADAPT compact_brand=", compact_ok)
+		ok = ok and compact_ok
 		# And it restores when the width grows again (explicit width,
 		# sticky semantics).
 		MenuAdapt.apply(main, 1152.0)
 		var restored: bool = _margins_of(main) == 72 \
 			and _title_size_of(main) == 96 \
-			and _subtitle_visible(main)
+			and _subtitle_visible(main) \
+			and _title_fits(title)
 		print("ADAPT small=", small_ok, " restored=", restored)
 		ok = ok and small_ok and restored
 		main.queue_free()
+		await get_tree().process_frame
+
+		# --- Issue #757 (LAN menu, authored 56 title): the brand column
+		# grows past the accent rule's 260 px so "LAN GAME" keeps its
+		# E at every landscape canvas class with room. ---
+		var lan: Control = load(
+			"res://scenes/menus/LanMenu.tscn").instantiate()
+		add_child(lan)
+		await get_tree().process_frame
+		MenuAdapt.apply(lan, 896.0)
+		await get_tree().process_frame
+		var lan_title: Label = lan.get_node(
+			"Layout/Columns/Brand/Title")
+		var lan_ok: bool = _title_size_of(lan) == 56 \
+			and _title_fits(lan_title)
+		print("ADAPT lan_title=", lan_ok)
+		ok = ok and lan_ok
+		lan.queue_free()
 		await get_tree().process_frame
 
 		# --- Every template screen adapts and stays group-clean. ---
@@ -114,6 +151,20 @@ class MenuAdaptDriver extends Node:
 
 		print("ADAPT ok=", ok)
 		done.emit(ok)
+
+	## Issue #757: the label's own rect is at least as wide as its
+	## text at the applied font size, and its minimum width carries
+	## the text width (both were ~zero when clip_text alone decided
+	## the minimum).
+	func _title_fits(title: Label) -> bool:
+		var font: Font = title.get_theme_font("font")
+		if font == null:
+			return false
+		var need: float = font.get_string_size(title.text,
+			HORIZONTAL_ALIGNMENT_LEFT, -1,
+			title.get_theme_font_size("font_size")).x
+		return title.custom_minimum_size.x >= need - 0.5 \
+			and title.size.x >= need - 0.5
 
 
 	func _margins_of(menu: Control) -> int:
