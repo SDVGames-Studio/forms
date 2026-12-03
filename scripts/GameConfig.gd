@@ -119,6 +119,27 @@ static var music_volume := 0.5
 ## SFX bus volume (the sound effects ride the SFX bus).
 static var sfx_volume := 1.0
 
+## Issue #637: the interface (UI) language as a Godot locale code. The
+## translation table assets/localization/strings.csv carries every
+## localized string (scene texts are the translation keys); the setting
+## persists in user://settings.cfg (section "settings", key "language").
+static var ui_locale := "en"
+
+## Issue #637: locales the interface actually ships translations for.
+const UI_LOCALES: Array[String] = ["en", "ru"]
+
+## Issue #637: keep the saved locale inside the shipped set (an
+## unknown or missing value falls back to English).
+static func _valid_ui_locale(locale: String) -> String:
+	return locale if UI_LOCALES.has(locale) else "en"
+
+## Issue #637: hand the interface language to the translation server —
+## newly instanced Controls translate themselves (their scene texts
+## are the translation keys); Main re-notifies already-built ones at
+## boot, LanguageMenu on every live switch.
+static func apply_ui_locale() -> void:
+	TranslationServer.set_locale(ui_locale)
+
 ## Issue #472: push the persisted audio settings to the AudioServer —
 ## called at boot (Main, after load_settings) and on every change in
 ## AudioMenu. Linear 0..1 maps through linear_to_db(); 0 is floored to
@@ -518,6 +539,9 @@ static func load_settings() -> void:
 	master_volume = cfg.get_value("settings", "master_volume", 1.0)
 	music_volume = cfg.get_value("settings", "music_volume", 0.5)
 	sfx_volume = cfg.get_value("settings", "sfx_volume", 1.0)
+	# Issue #637: interface language (unknown codes fall back to English).
+	ui_locale = _valid_ui_locale(
+		str(cfg.get_value("settings", "language", ui_locale)))
 	# Issue #294: custom hotkeys — snapshot the authored defaults FIRST,
 	# then apply whatever was saved over them.
 	capture_hotkey_defaults()
@@ -541,6 +565,8 @@ static func save_settings() -> void:
 	cfg.set_value("settings", "master_volume", master_volume)
 	cfg.set_value("settings", "music_volume", music_volume)
 	cfg.set_value("settings", "sfx_volume", sfx_volume)
+	# Issue #637: interface language.
+	cfg.set_value("settings", "language", ui_locale)
 	cfg.save(SETTINGS_PATH)
 
 

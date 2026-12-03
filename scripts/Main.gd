@@ -26,6 +26,12 @@ func _ready() -> void:
 	# Issue #252: the debug-mode switch (and any future setting) loads
 	# before any level can build its figures.
 	GameConfig.load_settings()
+	# Issue #637: apply the persisted interface language before any other
+	# screen opens — the scene above was built with the default locale, so
+	# re-notify every Control under this menu to re-shape its texts.
+	GameConfig.apply_ui_locale()
+	propagate_call("notification",
+		[Control.NOTIFICATION_TRANSLATION_CHANGED])
 	# Main-menu spec §6.3 (M3): apply the persisted display settings at
 	# boot, right after they load (fullscreen/windowed, size, vsync).
 	GameConfig.apply_display_settings()
