@@ -162,7 +162,7 @@ func _ready() -> void:
 				and proj_mine["texture"] == WeaponVisualsScript.MINE_TEX \
 				and (proj_mine["size"] as Vector2) == Vector2(18, 18),
 			"the placed mine must have a registry projectile sprite")
-	for other in ["saw", "rock", "rocket", ""]:
+	for other in ["saw", "rocket", ""]:
 		_check(WeaponVisualsScript.projectile_sprite(other).is_empty(),
 				"%s must keep its code-drawn projectile visual" % other)
 	_check(not TrailScript.STYLES.has("mine"),

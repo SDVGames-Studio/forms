@@ -4,10 +4,10 @@ extends Node
 ## roadmap).
 ##
 ##  1. INVENTORY: the migration is complete — every WEAPON slot (the
-##     eleven weapons; the rock TOOL is out of the arsenal's scope by
-##     the issue text) renders through its own cartoon sprite, and
-##     only the rock tool keeps the plain rectangle fill.
-##  2. CONSISTENT CONVENTIONS: all eleven generator scripts share the
+##     eleven weapons) renders through its own cartoon sprite, and
+##     since issue #762 the rock TOOL carries its boulder sprite too:
+##     no plain rectangle fill is left anywhere in the registry.
+##  2. CONSISTENT CONVENTIONS: all twelve generator scripts share the
 ##     one recipe — the character outline color (31, 20, 41), the 16x
 ##     work scale and the 1.8 in-game-px bold outline — and every
 ##     registry draw size is exactly a quarter of its texture's pixel
@@ -19,7 +19,7 @@ extends Node
 ##     melee/contact styles at 0, every readable size clears the
 ##     floor, and the spear's size.x — the only size gameplay reads
 ##     (the sweep hitbox) — stays pinned.
-##  4. CLEANUP: assets/weapons holds exactly the eleven referenced
+##  4. CLEANUP: assets/weapons holds exactly the twelve referenced
 ##     weapon PNGs (plus their .import sidecars) — no unused duplicate
 ##     art left behind.
 ##  5. HELD PATH: each of the eleven weapons wires its registry sprite
@@ -38,13 +38,17 @@ const WEAPON_SLOTS := [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11]
 ## The melee/contact styles whose own motion IS the animation.
 const ZERO_RECOIL_SLOTS := [3, 6, 9, 11]
 
-## One [slot, texture, name] row per weapon — the full arsenal map
+## One [slot, texture, name] row per style — the full arsenal map
 ## (the texture consts are themselves constant, so the table is too).
+## Issue #762 added the rock TOOL row: it is not one of the eleven
+## WEAPON slots (its band checks stay the arsenal's), but its texture,
+## recipe and 4:1 draw ratio are pinned here like everyone else's.
 const ARSENAL := [
 	[0, WeaponVisualsScript.SHOTGUN_TEX, "shotgun"],
 	[1, WeaponVisualsScript.ROCKET_LAUNCHER_TEX, "rocket launcher"],
 	[2, WeaponVisualsScript.GRENADE_TEX, "grenade"],
 	[3, WeaponVisualsScript.SPEAR_TEX, "spear"],
+	[4, WeaponVisualsScript.ROCK_TEX, "rock tool"],
 	[5, WeaponVisualsScript.MINE_TEX, "mine"],
 	[6, WeaponVisualsScript.JACKHAMMER_TEX, "jackhammer"],
 	[7, WeaponVisualsScript.RAILGUN_TEX, "railgun"],
@@ -54,12 +58,13 @@ const ARSENAL := [
 	[11, WeaponVisualsScript.SHOVEL_TEX, "entrenching shovel"],
 ]
 
-## The eleven generator scripts (the art's source of truth).
+## The twelve generator scripts (the art's source of truth).
 const GENERATORS := [
 	"res://scripts/gen_shotgun.py",
 	"res://scripts/gen_rocket_launcher.py",
 	"res://scripts/gen_grenade.py",
 	"res://scripts/gen_spear.py",
+	"res://scripts/gen_rock.py",
 	"res://scripts/gen_mine.py",
 	"res://scripts/gen_jackhammer.py",
 	"res://scripts/gen_railgun.py",
@@ -74,13 +79,14 @@ const RECIPE_SCALE := "S = 16.0"
 const RECIPE_OUTLINE_WIDTH := "W_OUT = int(1.8 * S)"
 const RECIPE_OUTLINE_COLOR := "O = (31, 20, 41, 255)"
 
-## The eleven weapon texture files — the full expected contents of
+## The twelve weapon texture files — the full expected contents of
 ## assets/weapons (PNG plus .import sidecar each).
 const WEAPON_TEXTURES := [
 	"res://assets/weapons/shotgun.png",
 	"res://assets/weapons/rocket_launcher.png",
 	"res://assets/weapons/grenade.png",
 	"res://assets/weapons/spear.png",
+	"res://assets/weapons/rock.png",
 	"res://assets/weapons/mine.png",
 	"res://assets/weapons/jackhammer.png",
 	"res://assets/weapons/railgun.png",
@@ -137,10 +143,12 @@ func _ready() -> void:
 		_check(WeaponVisualsScript.textured(slot)
 					and styles[slot]["texture"] == tex,
 				"the %s must carry its own sprite (slot %d)" % [label, slot])
-	# The rock TOOL stays the one plain rectangle (out of scope, #723).
-	_check(not styles[4].has("texture")
+	# The rock TOOL joined the sprites with issue #762 — the last
+	# plain rectangle is gone; its identity color stays for the HUD.
+	_check(styles[4].has("texture")
+				and styles[4]["texture"] == WeaponVisualsScript.ROCK_TEX
 				and styles[4]["color"] == Color(0.55, 0.5, 0.45, 1),
-			"only the rock tool may keep its plain rectangle fill")
+			"the rock tool must carry its boulder sprite (issue #762)")
 
 	# --- 2) Consistent conventions: one recipe, one draw ratio -------
 	for gen_path in GENERATORS:
@@ -221,7 +229,7 @@ func _ready() -> void:
 			fname = dir.get_next()
 		dir.list_dir_end()
 		_check(names.size() == WEAPON_TEXTURES.size() * 2,
-				"assets/weapons must hold exactly the 11 PNGs and their "
+				"assets/weapons must hold exactly the 12 PNGs and their "
 				+ ".import sidecars (got %s entries)" % names.size())
 		for tex_path: String in WEAPON_TEXTURES:
 			var base: String = tex_path.get_file()

@@ -584,12 +584,15 @@ func _trail_key() -> String:
 
 ## Issue #719 (roadmap part 4a): the WeaponVisuals projectile-sprite key
 ## for this kind ("" for the kinds that keep their code-drawn visual).
+## Issue #762: the rock's thrown body draws the boulder sprite too.
 func _sprite_key() -> String:
 	match kind:
 		Kind.GRENADE:
 			return "grenade"
 		Kind.MINE:
 			return "mine"
+		Kind.ROCK:
+			return "rock"
 	return ""
 
 
