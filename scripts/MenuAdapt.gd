@@ -114,8 +114,21 @@ static func _apply_at(root: Control, layout: MarginContainer,
 		# columns' minimum widths.
 		var title := brand.get_node_or_null("Title") as Label
 		if title != null:
-			title.add_theme_font_size_override("font_size",
-				_fitting_title_size(title, columns, width, margin))
+			var fitted: int = _fitting_title_size(title, columns,
+				width, margin)
+			title.add_theme_font_size_override("font_size", fitted)
+			# Issue #757: a clipped Label reports a near-ZERO minimum
+			# width, so the brand column fell back to the accent rule's
+			# 260 px and the title rendered cropped ("FORMS" lost its S,
+			# "LAN GAME" its E) even on canvases with room to spare.
+			# The title now carries its text width as its minimum,
+			# capped by the layout budget — the #622 guardrail (a
+			# pathological screen clips the title, never pushes the nav
+			# off-screen) still holds, and compact screens get a visible
+			# brand instead of a one-pixel sliver.
+			title.custom_minimum_size = Vector2(
+				_title_min_width(title, fitted, columns, width, margin),
+				title.custom_minimum_size.y)
 		var subtitle := brand.get_node_or_null("Subtitle") as Control
 		if subtitle != null:
 			subtitle.visible = not compact(width)
@@ -139,6 +152,26 @@ static func _apply_nav_width(child: Control, button_width: int) -> void:
 			_apply_nav_width(grandchild, button_width)
 
 
+## Issue #622/#757: the width the HBox can grant the brand column
+## without pushing any other column off-screen: the viewport width
+## minus the side margins, the inter-column separations and every
+## other column's combined minimum width.
+static func _brand_budget(title: Label, columns: BoxContainer,
+		width: float, margin: int) -> float:
+	var budget := width - 2.0 * margin
+	if columns != null:
+		var sep: float = columns.get_theme_constant("separation")
+		var others := columns.get_child_count() - 1
+		budget -= sep * others
+		for child in columns.get_children():
+			if child == title.get_parent():
+				continue
+			var control := child as Control
+			if control != null:
+				budget -= control.get_combined_minimum_size().x
+	return budget
+
+
 ## Issue #622: the largest title size that both respects the width
 ## class cap (and the scene's authored size — the adaptation never
 ## ENLARGES a title past its authored design) and fits the brand
@@ -157,17 +190,7 @@ static func _fitting_title_size(title: Label, columns: BoxContainer,
 	# #622 budget fit guards the REAL canvas classes.
 	if width < 800.0:
 		return cap
-	var budget := width - 2.0 * margin
-	if columns != null:
-		var sep: float = columns.get_theme_constant("separation")
-		var others := columns.get_child_count() - 1
-		budget -= sep * others
-		for child in columns.get_children():
-			if child == title.get_parent():
-				continue
-			var control := child as Control
-			if control != null:
-				budget -= control.get_combined_minimum_size().x
+	var budget := _brand_budget(title, columns, width, margin)
 	var font := title.get_theme_default_font()
 	if font == null:
 		return cap
@@ -178,6 +201,25 @@ static func _fitting_title_size(title: Label, columns: BoxContainer,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, size).x <= budget:
 			return size
 	return 32
+
+
+## Issue #757: the minimum width the title contributes to the brand
+## column: the text width at the applied size, capped by the layout
+## budget. clip_text alone collapses a Label's minimum width to
+## ~zero, which starved the brand column (it fell back to the accent
+## rule's/subtitle's width) and cropped the title; the cap keeps the
+## #622 guardrail intact.
+static func _title_min_width(title: Label, size: int,
+		columns: BoxContainer, width: float, margin: int) -> float:
+	var font := title.get_theme_default_font()
+	if font == null:
+		return 0.0
+	var need: float = font.get_string_size(title.text,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	var budget := _brand_budget(title, columns, width, margin)
+	if budget <= 0.0:
+		return 0.0
+	return minf(need, budget)
 
 
 ## The title's AUTHORED font size, snapshotted once — later adaptation
