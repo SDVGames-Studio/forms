@@ -78,6 +78,9 @@ var in_game := false
 ## Issue #524: per-team language picker (English/Spanish/Russian/
 ## French/Arabic) — the team's teammates' spoken lines follow it.
 @onready var _language: OptionButton = %LanguageSelect
+## Issue #768: per-team TELEPORT FX picker — every hop that team's
+## figures make pops the chosen TeleportFx style in the team's color.
+@onready var _teleport_fx: OptionButton = %TeleportStyleSelect
 @onready var _members_row: HBoxContainer = %MembersRow
 ## Issue #394 rework: the members row sits in a horizontal scroller
 ## driven by the < > arrows (the scrollbar itself stays hidden).
@@ -137,6 +140,12 @@ func _ready() -> void:
 		_language.add_item(language)
 	_language.item_selected.connect(func(index: int) -> void:
 		_team()["language"] = GameConfig.LANGUAGES[index])
+	# Issue #768: the teleport style picker — the item list mirrors
+	# GameConfig.TELEPORT_STYLES (index = style entry).
+	for style in GameConfig.TELEPORT_STYLES:
+		_teleport_fx.add_item(style.capitalize())
+	_teleport_fx.item_selected.connect(func(index: int) -> void:
+		_team()["teleport_style"] = GameConfig.TELEPORT_STYLES[index])
 	_skill.value_changed.connect(
 		func(value: float) -> void: _team()["skill"] = int(value))
 	_friendly_fire.value_changed.connect(
@@ -207,6 +216,12 @@ func _sync_controls() -> void:
 	# set (an old/corrupt team.cfg value shows and saves as English).
 	_language.select(maxi(0, GameConfig.LANGUAGES.find(
 			GameConfig._valid_language(str(team.get("language", GameConfig.DEFAULT_LANGUAGE))))))
+	# Issue #768: the team's teleport style — sanitized against the
+	# supported set (an old/corrupt team.cfg value shows and saves as
+	# the default ring).
+	_teleport_fx.select(maxi(0, GameConfig.TELEPORT_STYLES.find(
+			GameConfig._valid_teleport_style(str(team.get("teleport_style",
+					GameConfig.DEFAULT_TELEPORT_STYLE))))))
 	_skill.set_value_no_signal(clampi(int(team["skill"]), 0, 10))
 	_friendly_fire.set_value_no_signal(clampi(int(team["friendly_fire"]), 0, 10))
 	for i in _shape_buttons.size():
@@ -260,6 +275,7 @@ func _on_add_team_pressed() -> void:
 		"skill": 5,
 		"friendly_fire": 0,
 		"language": GameConfig.DEFAULT_LANGUAGE,
+		"teleport_style": GameConfig.DEFAULT_TELEPORT_STYLE,
 		# Issue #394 rework v4: a fresh team's LEVEL member count starts
 		# at the default squad size — the level setup edits it separately
 		# (the roster and the level composition stay decoupled).

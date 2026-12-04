@@ -439,6 +439,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				refresh_slots()
 				get_viewport().set_input_as_handled()
 				return
+			# Issue #768: the hop's ORIGIN — the team's teleport FX (the
+			# style picked per team in the team customization menu) plays
+			# at BOTH ends of the jump.
+			var departure := teleporter.global_position
 			teleporter.global_position = destination
 			member.velocity = Vector2.ZERO
 			# Issue #518: a teleport is a DISCRETE jump, not a walk — the
@@ -448,6 +452,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			# Re-anchor the frame to the destination's gravity, screen-right.
 			if member.has_method("reanchor_gravity_frame"):
 				member.reanchor_gravity_frame()
+			# Issue #768: the effect: a collapse into the spot the figure
+			# leaves, a bloom open where it appears — TeleportFx resolves
+			# the team's style and tint from the figure's team color.
+			var fx_root: Node = teleporter.get_parent()
+			if fx_root != null:
+				TeleportFx.pop_for(fx_root, member, departure, false)
+				TeleportFx.pop_for(fx_root, member,
+						teleporter.global_position, true)
 			play_teleport_sound()
 			_mark_used(member, TOOL_TELEPORT)
 			armed_tool = -1
