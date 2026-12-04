@@ -133,7 +133,8 @@ func action_key(action: String) -> String:
 ## Physical keycode -> display string ("A", "Space", "Left", …).
 static func key_name(code: int) -> String:
 	var text := OS.get_keycode_string(code as Key)
-	return text if not text.is_empty() else "Key %d" % code
+	return text if not text.is_empty() \
+			else TranslationServer.translate("Key %d") % code
 
 
 func _start_listen(action: String) -> void:

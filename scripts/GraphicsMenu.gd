@@ -79,8 +79,8 @@ func _ready() -> void:
 		_footer.visible = false
 	_back_button.pressed.connect(_on_back_pressed)
 
-	_mode_option.add_item("WINDOWED")
-	_mode_option.add_item("FULLSCREEN")
+	_mode_option.add_item(tr("WINDOWED"))
+	_mode_option.add_item(tr("FULLSCREEN"))
 	_mode_option.selected = clampi(GameConfig.display_mode, 0, 1)
 	_mode_option.item_selected.connect(_on_mode_selected)
 
@@ -105,7 +105,7 @@ func _fill_resolutions() -> void:
 	for preset in RESOLUTIONS:
 		_add_resolution(preset, "%d × %d" % [preset.x, preset.y])
 	if _native_size != Vector2i.ZERO and not _has_resolution(_native_size):
-		_add_resolution(_native_size, "NATIVE (%d × %d)"
+		_add_resolution(_native_size, tr("NATIVE (%d × %d)")
 			% [_native_size.x, _native_size.y])
 	if not _has_resolution(GameConfig.window_size):
 		_add_resolution(GameConfig.window_size, "%d × %d"

@@ -211,9 +211,17 @@ func _ready() -> void:
 	_back_button.grab_focus()
 	_ensure_levels_dir()
 	_refresh_file_list()
-	_set_status("drag ground shapes; BRUSH paints cells by dragging; "
+	# Issue #637: the editor follows the interface language too —
+	# window titles and the name placeholder are not auto-translated,
+	# so they are set through tr() (scene texts pick their CSV rows up
+	# on their own).
+	_file_name_edit.placeholder_text = tr("level name")
+	_open_dialog.title = tr("Load a Level File")
+	_save_dialog.title = tr("Download the Level File")
+	_picture_dialog.title = tr("Choose the Ground Picture")
+	_set_status(tr("drag ground shapes; BRUSH paints cells by dragging; "
 		+ "EDIT POINTS moves them (click an outline to add a point); "
-		+ "wheel zooms, middle/right-drag pans")
+		+ "wheel zooms, middle/right-drag pans"))
 
 
 func _ensure_levels_dir() -> void:
@@ -312,7 +320,7 @@ func _serialize_level(name: String) -> Dictionary:
 func _save_to_path(path: String, name: String) -> bool:
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
-		_set_status("cannot write %s" % path)
+		_set_status(tr("cannot write %s") % path)
 		return false
 	file.store_string(JSON.stringify(_serialize_level(name), "  "))
 	file.close()
@@ -325,7 +333,7 @@ func _save_to_path(path: String, name: String) -> bool:
 func _on_save_pressed() -> void:
 	var safe := _sanitize_name(_file_name_edit.text)
 	if safe.is_empty():
-		_set_status("enter a level name before saving")
+		_set_status(tr("enter a level name before saving"))
 		return
 	_file_name_edit.text = safe
 	var stem := safe.replace(" ", "_")
@@ -340,7 +348,7 @@ func _on_save_pressed() -> void:
 	_loaded_name = safe
 	var level := _serialize_level(safe)
 	_refresh_file_list(stem)
-	_set_status("saved %s (%d pieces, %d spawns)" % [
+	_set_status(tr("saved %s (%d pieces, %d spawns)") % [
 		path, level["pieces"].size(), level["spawns"].size()])
 
 
@@ -368,7 +376,7 @@ func _on_save_dialog_selected(path: String) -> void:
 	var name := safe if not safe.is_empty() \
 		else path.get_file().get_basename().replace("_", " ")
 	if _save_to_path(path, name):
-		_set_status("downloaded %s" % path)
+		_set_status(tr("downloaded %s") % path)
 
 
 ## Issue #740: open the picture chooser for one slot — an
@@ -384,7 +392,9 @@ func _on_kind_picture_pressed(kind: String) -> void:
 func _on_kind_no_picture_pressed(kind: String) -> void:
 	_canvas.clear_picture(kind)
 	_refresh_picture_ui()
-	_set_status("%s picture cleared" % kind)
+	# Issue #637: the kind word is part of the phrase key, so each
+	# slot (indestructible / destructible / background) has its row.
+	_set_status(tr(kind + " picture cleared"))
 
 
 ## Issue #633/#740: choose a PICTURE for the slot the chooser was
@@ -407,7 +417,7 @@ func _on_picture_selected(path: String) -> void:
 		_:
 			err = image.load_png_from_buffer(bytes)
 	if err != OK or image.is_empty():
-		_set_status("cannot read picture %s" % path.get_file())
+		_set_status(tr("cannot read picture %s") % path.get_file())
 		return
 	var longest := maxi(image.get_width(), image.get_height())
 	if longest > MAX_PICTURE_SIDE:
@@ -421,15 +431,18 @@ func _on_picture_selected(path: String) -> void:
 		_canvas.set_picture("background",
 			ImageTexture.create_from_image(image), pic_name, png)
 		_refresh_picture_ui()
-		_set_status("background picture %s (%dx%d)" % [pic_name,
+		_set_status(tr("background picture %s (%dx%d)") % [pic_name,
 			image.get_width(), image.get_height()])
 		return
 	var size := Vector2(image.get_width(), image.get_height())
 	_canvas.set_picture(_picture_kind,
 		ImageTexture.create_from_image(image), pic_name, png, size, 0.0)
 	_refresh_picture_ui()
-	_set_status("%s ground picture %s (%dx%d, tiles at %dx%d)" % [
-		_picture_kind, pic_name, image.get_width(), image.get_height(),
+	# Issue #637: the ground kind is part of the phrase key (see the
+	# picture-cleared note above).
+	_set_status(tr(_picture_kind
+		+ " ground picture %s (%dx%d, tiles at %dx%d)") % [
+		pic_name, image.get_width(), image.get_height(),
 		int(size.x), int(size.y)])
 
 
@@ -476,7 +489,7 @@ func _load_from_path(path: String) -> bool:
 	var parsed = JSON.parse_string(FileAccess.get_file_as_string(path))
 	if typeof(parsed) != TYPE_DICTIONARY \
 			or str((parsed as Dictionary).get("format", "")) != FORMAT:
-		_set_status("%s is not a forms level file" % path.get_file())
+		_set_status(tr("%s is not a forms level file") % path.get_file())
 		return false
 	var level: Dictionary = parsed
 	var pieces: Array = []
@@ -543,9 +556,9 @@ func _load_from_path(path: String) -> bool:
 	for kind in ["indestructible", "destructible", "background"]:
 		if _canvas.has_picture(kind):
 			picture_count += 1
-	_set_status("loaded %s (%d pieces, %d spawns%s)" % [
+	_set_status(tr("loaded %s (%d pieces, %d spawns%s)") % [
 		path.get_file(), pieces.size(), spawns.size(),
-		", %d pictures" % picture_count if picture_count > 0 else ""])
+		tr(", %d pictures") % picture_count if picture_count > 0 else ""])
 	return true
 
 
@@ -594,11 +607,11 @@ func _apply_picture_entry(kind: String, raw: Dictionary) -> void:
 
 func _on_load_pressed() -> void:
 	if _files.is_empty():
-		_set_status("no saved level files yet")
+		_set_status(tr("no saved level files yet"))
 		return
 	var id := _file_select.get_selected_id()
 	if id < 0 or id >= _files.size():
-		_set_status("select a level file first")
+		_set_status(tr("select a level file first"))
 		return
 	_load_from_path("%s/%s" % [LEVELS_DIR, _files[id]])
 
@@ -606,7 +619,7 @@ func _on_load_pressed() -> void:
 ## Issue #675: RESET VIEW — back to the fitted whole-map camera.
 func _on_reset_view_pressed() -> void:
 	_canvas.reset_view()
-	_set_status("view reset to the whole map")
+	_set_status(tr("view reset to the whole map"))
 
 
 ## Issue #699: SNAP TO GRID — on (the default) every authoring click
@@ -615,12 +628,13 @@ func _on_reset_view_pressed() -> void:
 ## its shape).
 func _on_snap_toggled(on: bool) -> void:
 	_canvas.set_snap_enabled(on)
-	_set_status("snap to grid %s" % ("on" if on else "off"))
+	# Issue #637: two whole phrases, so the on/off word translates too.
+	_set_status(tr("snap to grid on") if on else tr("snap to grid off"))
 
 
 func _on_clear_pressed() -> void:
 	_canvas.clear_all()
-	_set_status("canvas cleared")
+	_set_status(tr("canvas cleared"))
 
 
 func _on_back_pressed() -> void:
