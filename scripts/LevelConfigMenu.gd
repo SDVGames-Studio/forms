@@ -221,7 +221,9 @@ func _ready() -> void:
 	_night_regime.toggled.connect(_on_night_regime_toggled)
 	# Issue #523: the spawn regime is picked here, before the game.
 	for label in SpawnRegime.REGIME_LABELS:
-		_spawn_regime.add_item(label)
+		# Issue #637: the regime rows follow the interface language
+		# (option items are not auto-translated, so tr() it here).
+		_spawn_regime.add_item(tr(label))
 	_spawn_regime.item_selected.connect(_on_spawn_regime_selected)
 	# `select` does not emit `item_selected`, so the stored choice is
 	# restored without being written back.
@@ -232,6 +234,9 @@ func _ready() -> void:
 	_levels = _available_levels()
 	_level_option.item_selected.connect(_on_level_selected)
 	_level_filter.text_changed.connect(_on_level_filter_changed)
+	# Issue #637: the placeholder follows the interface language (scene
+	# placeholder_text is not auto-translated, so set it through tr()).
+	_level_filter.placeholder_text = tr("Filter")
 	_restore_level_choice()
 	_rebuild_level_options()
 	# Issue #521: the team set for the level — loaded here (once) and
@@ -361,7 +366,9 @@ func _rebuild_level_options() -> void:
 		if not needle.is_empty() \
 				and not str(entry["label"]).to_lower().contains(needle):
 			continue
-		_level_option.add_item(str(entry["label"]))
+		# Issue #637: stock level names translate; editor-made level
+		# names are user data and stay as authored.
+		_level_option.add_item(tr(str(entry["label"])))
 		_level_option.set_item_metadata(_level_option.item_count - 1, entry)
 		if entry == _level_choice:
 			selected = _level_option.item_count - 1
@@ -544,7 +551,7 @@ func _rebuild_team_rows() -> void:
 			# connected players — picked by nickname. The host picks;
 			# the connected players see the pick.
 			var parts := LanSession.participants()
-			controller.add_item("Computer")
+			controller.add_item(tr("Computer"))
 			for part in parts:
 				controller.add_item(str(part["nick"]))
 			controller.select(_lan_controller_index(i, parts))
@@ -554,8 +561,8 @@ func _rebuild_team_rows() -> void:
 				controller.item_selected.connect(func(index: int) -> void:
 					_on_lan_controller_selected(lan_team_index, index))
 		else:
-			controller.add_item("Computer")
-			controller.add_item("Player")
+			controller.add_item(tr("Computer"))
+			controller.add_item(tr("Player"))
 			controller.select(1 if GameConfig.team_controller(i) == "player" else 0)
 			var team_index := i
 			controller.item_selected.connect(func(index: int) -> void:
@@ -563,7 +570,7 @@ func _rebuild_team_rows() -> void:
 				GameConfig.teams[team_index]["controller"] = choice)
 		row.add_child(controller)
 		var remove := Button.new()
-		remove.text = "Remove"
+		remove.text = tr("Remove")
 		remove.custom_minimum_size = Vector2(0, 32)
 		remove.add_theme_font_size_override("font_size", 14)
 		_compact_button_styles(remove)

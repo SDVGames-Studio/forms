@@ -257,6 +257,7 @@ The language screen (issue #637) switches the interface language between English
 - The choice applies at once and persists in `settings.cfg` (`language`, stored as a Godot locale code).
 - Translations live in `assets/localization/strings.csv` (imported to `.translation` files, registered in `project.godot`); scene texts are the translation keys, so newly instanced screens translate themselves.
 - A live switch re-shapes every open Control (`NOTIFICATION_TRANSLATION_CHANGED`), including the in-game settings overlay (issue #304).
+- Issue #637 rework: every menu screen follows the language — settings submenus (audio, graphics, hotkeys, debug), teams, LAN, level setup, the level editor and the pause overlay. Scene texts are keys (self-translating); option items, placeholders, dialog titles and formatted status lines go through `tr()` in code. User-authored names (teams, editor-made levels) stay as typed.
 - The category stays available on touch devices.
 
 ## 7. Navigation and state management

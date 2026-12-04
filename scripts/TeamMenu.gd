@@ -137,13 +137,13 @@ func _ready() -> void:
 	_name_edit.text_changed.connect(_on_team_name_changed)
 	_color.color_changed.connect(_on_color_changed)
 	for language in GameConfig.LANGUAGES:
-		_language.add_item(language)
+		_language.add_item(language)  # spoken-language names stay untranslated
 	_language.item_selected.connect(func(index: int) -> void:
 		_team()["language"] = GameConfig.LANGUAGES[index])
 	# Issue #768: the teleport style picker — the item list mirrors
 	# GameConfig.TELEPORT_STYLES (index = style entry).
 	for style in GameConfig.TELEPORT_STYLES:
-		_teleport_fx.add_item(style.capitalize())
+		_teleport_fx.add_item(tr(style.capitalize()))
 	_teleport_fx.item_selected.connect(func(index: int) -> void:
 		_team()["teleport_style"] = GameConfig.TELEPORT_STYLES[index])
 	_skill.value_changed.connect(
@@ -153,6 +153,9 @@ func _ready() -> void:
 	_save_button.pressed.connect(_on_save_pressed)
 	_back_button.pressed.connect(_on_back_pressed)
 	_delete_dialog.confirmed.connect(_on_delete_confirmed)
+	# Issue #637: the confirmation dialog follows the interface language
+	# too (window titles don't re-translate on their own).
+	_delete_dialog.title = tr("Remove member")
 	_build_shape_picker()
 	# Issue #394 rework: the < > arrows scroll the members row; the
 	# arrows re-evaluate whenever the row or its viewport resizes.
@@ -207,7 +210,7 @@ func _refresh_all() -> void:
 ## Fill every control from the selected team (without echoing signals).
 func _sync_controls() -> void:
 	var team := _team()
-	_editing_label.text = "Editing: %s" % team["label"]
+	_editing_label.text = tr("Editing: %s") % team["label"]
 	# Issue #589: the name field shows the team's current name (setting
 	# .text emits no text_changed, so this cannot echo back).
 	_name_edit.text = str(team["label"])
@@ -254,7 +257,7 @@ func _on_team_name_changed(text: String) -> void:
 		return
 	var team := _team()
 	team["label"] = cleaned
-	_editing_label.text = "Editing: %s" % cleaned
+	_editing_label.text = tr("Editing: %s") % cleaned
 	_team_select.set_item_text(_selected, cleaned)
 
 
@@ -266,9 +269,9 @@ func _on_add_team_pressed() -> void:
 	# Issue #617 rework v2: a fresh team fields the default squad —
 	# two members (the level default is 3 teams × 2 mates).
 	for i in range(1, GameConfig.DEFAULT_TEAM_MEMBERS + 1):
-		names.append("Member %d" % i)
+		names.append(tr("Member %d") % i)
 	GameConfig.teams.append({
-		"label": "Team %d" % count,
+		"label": tr("Team %d") % count,
 		"color": TEAM_PALETTE[(count - 1) % TEAM_PALETTE.size()],
 		"shape": SHAPES[count % SHAPES.size()],
 		"names": names,
@@ -300,7 +303,7 @@ func _build_shape_picker() -> void:
 		var button := Button.new()
 		button.toggle_mode = true
 		button.custom_minimum_size = Vector2(88, 88)
-		button.tooltip_text = shape.capitalize()
+		button.tooltip_text = tr(shape.capitalize())
 		var picked := shape
 		button.pressed.connect(func() -> void: _on_shape_picked(picked))
 		var visual: Control = load("res://scripts/ModularCharacterVisual.gd").new()
@@ -344,8 +347,8 @@ func _rebuild_members() -> void:
 		card.add_theme_constant_override("separation", 4)
 		var figure := Button.new()
 		figure.custom_minimum_size = PLATE_SQUARE
-		figure.tooltip_text = "Click to remove this member" \
-				if names.size() > 1 else "A team keeps at least one member"
+		figure.tooltip_text = tr("Click to remove this member") \
+				if names.size() > 1 else tr("A team keeps at least one member")
 		var visual: Control = load("res://scripts/ModularCharacterVisual.gd").new()
 		visual.size = PLATE_FIGURE
 		# Issue #394: center the figure inside its square button (see the
@@ -378,10 +381,10 @@ func _rebuild_members() -> void:
 	var full := names.size() >= GameConfig.MAX_LEVEL_TEAM_MEMBERS
 	_plus_button.disabled = full
 	if full:
-		_plus_button.tooltip_text = "Team is full (%d members)" \
+		_plus_button.tooltip_text = tr("Team is full (%d members)") \
 				% GameConfig.MAX_LEVEL_TEAM_MEMBERS
 	else:
-		_plus_button.tooltip_text = "Add a member"
+		_plus_button.tooltip_text = tr("Add a member")
 	_plus_name_slot.custom_minimum_size = Vector2(PLATE_NAME.x, name_min_height)
 	# Issue #394 rework v3: a rebuilt row starts at its LEFT end — the
 	# leftmost member is the team's first, so a team switch (or a delete)
@@ -424,7 +427,7 @@ func _on_member_clicked(index: int) -> void:
 	if names.size() <= 1:
 		return
 	_pending_member = index
-	_delete_dialog.dialog_text = "Remove %s from %s?" % [names[index], _team()["label"]]
+	_delete_dialog.dialog_text = tr("Remove %s from %s?") % [names[index], _team()["label"]]
 	_delete_dialog.popup_centered()
 
 
@@ -444,7 +447,7 @@ func _on_add_member() -> void:
 	# bound the level-config grid and the sanitizer also keep.
 	if names.size() >= GameConfig.MAX_LEVEL_TEAM_MEMBERS:
 		return
-	names.append("Member %d" % (names.size() + 1))
+	names.append(tr("Member %d") % (names.size() + 1))
 	_rebuild_members()
 	# Issue #394: keep the fresh member in sight — the row scrolls to its
 	# right end so the new plate (and its name field) is on screen.
@@ -461,9 +464,9 @@ func _scroll_to_end() -> void:
 
 func _on_save_pressed() -> void:
 	GameConfig.save_teams()
-	_save_button.text = "Saved!"
+	_save_button.text = tr("Saved!")
 	get_tree().create_timer(2.0).timeout.connect(
-		func() -> void: _save_button.text = "Save")
+		func() -> void: _save_button.text = tr("Save"))
 
 
 # ---------------------------------------------------------------- helpers --

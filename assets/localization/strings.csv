@@ -14,3 +14,170 @@ LANGUAGE,LANGUAGE,ЯЗЫК
 INTERFACE LANGUAGE,INTERFACE LANGUAGE,ЯЗЫК ИНТЕРФЕЙСА
 DEBUG,DEBUG,ОТЛАДКА
 BACK,BACK,НАЗАД
+VOLUME OPTIONS,VOLUME OPTIONS,НАСТРОЙКИ ГРОМКОСТИ
+MASTER VOLUME,MASTER VOLUME,ОБЩАЯ ГРОМКОСТЬ
+MUSIC VOLUME,MUSIC VOLUME,ГРОМКОСТЬ МУЗЫКИ
+SFX VOLUME,SFX VOLUME,ГРОМКОСТЬ ЭФФЕКТОВ
+DEVELOPER TOOLS,DEVELOPER TOOLS,ИНСТРУМЕНТЫ РАЗРАБОТЧИКА
+DEBUG MODE,DEBUG MODE,РЕЖИМ ОТЛАДКИ
+GRAVITY FIELD,GRAVITY FIELD,ПОЛЕ ГРАВИТАЦИИ
+DISPLAY OPTIONS,DISPLAY OPTIONS,НАСТРОЙКИ ЭКРАНА
+DISPLAY MODE,DISPLAY MODE,РЕЖИМ ОТОБРАЖЕНИЯ
+WINDOWED,WINDOWED,ОКОННЫЙ РЕЖИМ
+FULLSCREEN,FULLSCREEN,ПОЛНОЭКРАННЫЙ РЕЖИМ
+RESOLUTION,RESOLUTION,РАЗРЕШЕНИЕ
+VSYNC,VSYNC,ВЕРТ. СИНХРОНИЗАЦИЯ
+NATIVE (%d × %d),NATIVE (%d × %d),СТАНДАРТНОЕ (%d × %d)
+HOTKEYS,HOTKEYS,ГОРЯЧИЕ КЛАВИШИ
+REBIND YOUR CONTROLS,REBIND YOUR CONTROLS,НАСТРОЙТЕ СВОЁ УПРАВЛЕНИЕ
+Reset to Defaults,Reset to Defaults,Сбросить по умолчанию
+Back,Back,Назад
+Move Left,Move Left,Движение влево
+Move Right,Move Right,Движение вправо
+Jump,Jump,Прыжок
+Aim Up,Aim Up,Прицел вверх
+Aim Down,Aim Down,Прицел вниз
+Shoot,Shoot,Выстрел
+Camera Type,Camera Type,Тип камеры
+Next Figure,Next Figure,Следующий боец
+Previous Figure,Previous Figure,Предыдущий боец
+Weapon 1,Weapon 1,Оружие 1
+Weapon 2,Weapon 2,Оружие 2
+Weapon 3,Weapon 3,Оружие 3
+Weapon 4,Weapon 4,Оружие 4
+Weapon 5,Weapon 5,Оружие 5
+Tool 1,Tool 1,Инструмент 1
+Tool 2,Tool 2,Инструмент 2
+Tool 3,Tool 3,Инструмент 3
+Tool 4,Tool 4,Инструмент 4
+Tool 5,Tool 5,Инструмент 5
+Press a key…,Press a key…,Нажмите клавишу…
+Key %d,Key %d,Клавиша %d
+TEAMS,TEAMS,КОМАНДЫ
+BUILD YOUR SET OF TEAMS,BUILD YOUR SET OF TEAMS,СОБЕРИТЕ СВОЙ НАБОР КОМАНД
+Team %d,Team %d,Команда %d
+Member %d,Member %d,Боец %d
++ Add team,+ Add team,+ Добавить команду
+Editing: %s,Editing: %s,Редактирование: %s
+Team name:,Team name:,Название команды:
+Shape:,Shape:,Форма:
+Team color:,Team color:,Цвет команды:
+Team language:,Team language:,Язык команды:
+Teleport FX:,Teleport FX:,Эффект телепортации:
+Square,Square,Квадрат
+Circle,Circle,Круг
+Triangle,Triangle,Треугольник
+Star,Star,Звезда
+Ellipse,Ellipse,Овал
+Ring,Ring,Кольцо
+Beam,Beam,Луч
+Vortex,Vortex,Вихрь
+Burst,Burst,Вспышка
+AI skill:,AI skill:,Навык ИИ:
+Friendly fire:,Friendly fire:,Огонь по своим:
+Save,Save,Сохранить
+Saved!,Saved!,Сохранено!
+Remove member,Remove member,Удалить бойца
+Remove,Remove,Удалить
+Remove %s from %s?,Remove %s from %s?,Убрать %s из %s?
+A team keeps at least one member,A team keeps at least one member,В команде всегда остаётся хотя бы один боец
+Team is full (%d members),Team is full (%d members),Команда заполнена — бойцов: %d
+Add a member,Add a member,Добавить бойца
+"Members as they appear in the game — the leftmost goes first. Click a figure to remove it; + adds one on the right; < > scroll the row; click a name to edit it.","Members as they appear in the game — the leftmost goes first. Click a figure to remove it; + adds one on the right; < > scroll the row; click a name to edit it.","Бойцы показаны так, как они идут в игре, — крайний левый ходит первым. Щёлкните по фигуре, чтобы убрать бойца; «+» добавляет нового справа; «<» «>» прокручивают ряд; щёлкните по имени, чтобы изменить его."
+PLAY OVER THE LOCAL NETWORK,PLAY OVER THE LOCAL NETWORK,ИГРА ПО ЛОКАЛЬНОЙ СЕТИ
+NEXT,NEXT,ДАЛЕЕ
+NICKNAME,NICKNAME,ИМЯ ИГРОКА
+HOST GAME,HOST GAME,СОЗДАТЬ ИГРУ
+HOST ADDRESS (IP),HOST ADDRESS (IP),АДРЕС ХОСТА (IP)
+PORT,PORT,ПОРТ
+CONNECT,CONNECT,ПОДКЛЮЧИТЬСЯ
+Type your nickname first — the other players see it in the lobby.,Type your nickname first — the other players see it in the lobby.,Сначала введите имя — его увидят другие игроки.
+Type your nickname first — the host sees it in the lobby.,Type your nickname first — the host sees it in the lobby.,Сначала введите имя — его увидит хост.
+Invalid port — enter a number between 1 and 65535.,Invalid port — enter a number between 1 and 65535.,Неверный порт — введите число от 1 до 65535.
+Hosting as %s. On the other device connect to: %s (port %d).,Hosting as %s. On the other device connect to: %s (port %d).,Игра создана от имени %s. Подключитесь с другого устройства к: %s (порт %d).
+"Click to remove this member","Click to remove this member","Щёлкните, чтобы убрать этого бойца"
+"Host a game, or type the host's address and connect.","Host a game, or type the host's address and connect.","Создайте игру или введите адрес хоста и подключитесь."
+"Type your nickname, then host a game or type the host's address and connect.","Type your nickname, then host a game or type the host's address and connect.","Введите имя, затем создайте игру или введите адрес хоста и подключитесь."
+"Could not host on port %d — is it already in use?","Could not host on port %d — is it already in use?","Не удалось создать игру на порту %d — возможно, он уже занят?"
+"Type the host's address first (e.g. 192.168.1.7).","Type the host's address first (e.g. 192.168.1.7).","Сначала введите адрес хоста (например, 192.168.1.7)."
+Could not start connecting to %s:%d.,Could not start connecting to %s:%d.,Не удалось начать подключение к %s:%d.
+Connecting to %s:%d as %s ...,Connecting to %s:%d as %s ...,Подключение к %s:%d как %s ...
+PLAYERS: %d — %s,PLAYERS: %d — %s,ИГРОКИ: %d — %s
+LEVEL SETUP,LEVEL SETUP,ПОДГОТОВКА БОЯ
+CONFIGURE THE SKIRMISH,CONFIGURE THE SKIRMISH,НАСТРОЙТЕ ПАРАМЕТРЫ БОЯ
+Level,Level,Уровень
+Filter,Filter,Фильтр
+Turn time (s),Turn time (s),Время хода (с)
+Night regime,Night regime,Ночной режим
+Spawn regime,Spawn regime,Режим появления
+The host started the match — it runs on the host's device. Joining the match over the network is the next step; press Back to leave.,The host started the match — it runs on the host's device. Joining the match over the network is the next step; press Back to leave.,"Матч запущен хостом — игра идёт на его устройстве. Подключение к матчу по сети — следующий шаг; нажмите «Назад», чтобы выйти."
+START,START,СТАРТ
+Teams,Teams,Команды
+Computer,Computer,Компьютер
+Player,Player,Игрок
+Level 1,Level 1,Уровень 1
+Level 2,Level 2,Уровень 2
+Level 3,Level 3,Уровень 3
+Level 4,Level 4,Уровень 4
+Level 5,Level 5,Уровень 5
+Duel (spectate),Duel (spectate),Дуэль (наблюдение)
+Duel 3v3 (spectate),Duel 3v3 (spectate),Дуэль 3 на 3 (наблюдение)
+Random grouped teams,Random grouped teams,Случайные сгруппированные команды
+All random,All random,Полностью случайно
+Designer spawn points,Designer spawn points,Точки появления автора уровня
+Choose after the start,Choose after the start,Выбор после старта
+PAUSED,PAUSED,ПАУЗА
+ESC RETURNS TO THE GAME,ESC RETURNS TO THE GAME,ESC ВОЗВРАЩАЕТ В ИГРУ
+Main Menu,Main Menu,Главное меню
+Settings,Settings,Настройки
+Cancel,Cancel,Отмена
+TOOLS,TOOLS,ИНСТРУМЕНТЫ
+INDESTRUCTIBLE,INDESTRUCTIBLE,НЕРАЗРУШИМОЕ
+DESTRUCTIBLE,DESTRUCTIBLE,РАЗРУШИМОЕ
+SPAWN POINT,SPAWN POINT,ТОЧКА ПОЯВЛЕНИЯ
+ERASE,ERASE,ЛАСТИК
+EDIT POINTS,EDIT POINTS,ПРАВКА ТОЧЕК
+GROUND SHAPE,GROUND SHAPE,ФОРМА РЕЛЬЕФА
+RECTANGLE,RECTANGLE,ПРЯМОУГОЛЬНИК
+TRIANGLE,TRIANGLE,ТРЕУГОЛЬНИК
+CIRCLE,CIRCLE,КРУГ
+LOOP,LOOP,ПЕТЛЯ
+CURVE,CURVE,КРИВАЯ
+BRUSH,BRUSH,КИСТЬ
+VIEW,VIEW,ВИД
+RESET VIEW,RESET VIEW,СБРОС ВИДА
+SNAP TO GRID,SNAP TO GRID,ПРИВЯЗКА К СЕТКЕ
+GROUND PICTURES,GROUND PICTURES,КАРТИНКИ РЕЛЬЕФА
+PIC…,PIC…,КАРТ…
+NO PIC,NO PIC,БЕЗ КАРТИНКИ
+BACKGROUND,BACKGROUND,ФОН
+level name,level name,имя уровня
+SAVE,SAVE,СОХРАНИТЬ
+LOAD,LOAD,ОТКРЫТЬ
+LOAD FILE…,LOAD FILE…,ОТКРЫТЬ ФАЙЛ…
+DOWNLOAD,DOWNLOAD,СКАЧАТЬ
+CLEAR,CLEAR,ОЧИСТИТЬ
+Load a Level File,Load a Level File,Загрузить файл уровня
+Download the Level File,Download the Level File,Скачать файл уровня
+Choose the Ground Picture,Choose the Ground Picture,Выбрать картинку рельефа
+"drag ground shapes; BRUSH paints cells by dragging; EDIT POINTS moves them (click an outline to add a point); wheel zooms, middle/right-drag pans","drag ground shapes; BRUSH paints cells by dragging; EDIT POINTS moves them (click an outline to add a point); wheel zooms, middle/right-drag pans","перетаскивайте фигуры рельефа; КИСТЬ закрашивает клетки при перетаскивании; ПРАВКА ТОЧЕК двигает их (щёлкните по контуру, чтобы добавить точку); колесо мыши масштабирует, перетаскивание средней или правой кнопкой сдвигает вид"
+cannot write %s,cannot write %s,не удалось записать %s
+enter a level name before saving,enter a level name before saving,введите имя уровня перед сохранением
+"saved %s (%d pieces, %d spawns)","saved %s (%d pieces, %d spawns)","сохранено: %s (фигур: %d, точек появления: %d)"
+downloaded %s,downloaded %s,скачано: %s
+indestructible picture cleared,indestructible picture cleared,картинка неразрушаемого рельефа убрана
+destructible picture cleared,destructible picture cleared,картинка разрушаемого рельефа убрана
+background picture cleared,background picture cleared,картинка фона убрана
+background picture %s (%dx%d),background picture %s (%dx%d),картинка фона %s (%d×%d)
+cannot read picture %s,cannot read picture %s,не удалось прочитать картинку %s
+"indestructible ground picture %s (%dx%d, tiles at %dx%d)","indestructible ground picture %s (%dx%d, tiles at %dx%d)","картинка неразрушаемого рельефа %s (%d×%d, размножается с шагом %d×%d)"
+"destructible ground picture %s (%dx%d, tiles at %dx%d)","destructible ground picture %s (%dx%d, tiles at %dx%d)","картинка разрушаемого рельефа %s (%d×%d, размножается с шагом %d×%d)"
+%s is not a forms level file,%s is not a forms level file,%s — не файл уровня Forms
+"loaded %s (%d pieces, %d spawns%s)","loaded %s (%d pieces, %d spawns%s)","загружен %s (фигур: %d, точек появления: %d%s)"
+", %d pictures",", %d pictures",", картинок: %d"
+no saved level files yet,no saved level files yet,сохранённых уровней пока нет
+select a level file first,select a level file first,сначала выберите файл уровня
+view reset to the whole map,view reset to the whole map,вид сброшен на всю карту
+snap to grid on,snap to grid on,привязка к сетке включена
+snap to grid off,snap to grid off,привязка к сетке выключена
+canvas cleared,canvas cleared,холст очищен

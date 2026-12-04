@@ -36,6 +36,11 @@ func _ready() -> void:
 	_port_edit.text = str(DEFAULT_PORT)
 	# Issue #649: the nickname persists between runs.
 	_nickname_edit.text = LanSession.saved_nickname()
+	# Issue #637: the placeholders follow the interface language (scene
+	# placeholder_text is not auto-translated, so set it through tr()).
+	_nickname_edit.placeholder_text = tr("NICKNAME")
+	_address_edit.placeholder_text = tr("HOST ADDRESS (IP)")
+	_port_edit.placeholder_text = tr("PORT")
 	_next_button.visible = false
 	_host_button.pressed.connect(_on_host_pressed)
 	_next_button.pressed.connect(_on_next_pressed)
@@ -46,7 +51,7 @@ func _ready() -> void:
 	LanSession.players_changed.connect(_refresh_players)
 	LanSession.client_connected.connect(_on_client_connected)
 	LanSession.connection_lost.connect(_on_connection_lost)
-	_set_status("Type your nickname, then host a game or type the host's address and connect.")
+	_set_status(tr("Type your nickname, then host a game or type the host's address and connect."))
 	_refresh_players()
 
 
@@ -68,15 +73,15 @@ func _on_host_pressed() -> void:
 	# Issue #649: the nickname is the player's identity in the shared
 	# lobby — required before the connection starts.
 	if _nickname().is_empty():
-		_set_status("Type your nickname first — the other players see it in the lobby.")
+		_set_status(tr("Type your nickname first — the other players see it in the lobby."))
 		_nickname_edit.grab_focus()
 		return
 	var port := _port_value()
 	if port <= 0:
-		_set_status("Invalid port — enter a number between 1 and 65535.")
+		_set_status(tr("Invalid port — enter a number between 1 and 65535."))
 		return
 	if not LanSession.host_game(port, _nickname()):
-		_set_status("Could not host on port %d — is it already in use?" % port)
+		_set_status(tr("Could not host on port %d — is it already in use?") % port)
 		return
 	# Issue #649: once this machine hosts, the setup controls are done
 	# — the nickname row included — and NEXT takes the host into the
@@ -85,29 +90,29 @@ func _on_host_pressed() -> void:
 	_next_button.visible = true
 	_next_button.grab_focus()
 	var addresses := ", ".join(_lan_addresses())
-	_set_status("Hosting as %s. On the other device connect to: %s (port %d)."
+	_set_status(tr("Hosting as %s. On the other device connect to: %s (port %d).")
 		% [LanSession.nickname, addresses, port])
 	_refresh_players()
 
 
 func _on_connect_pressed() -> void:
 	if _nickname().is_empty():
-		_set_status("Type your nickname first — the host sees it in the lobby.")
+		_set_status(tr("Type your nickname first — the host sees it in the lobby."))
 		_nickname_edit.grab_focus()
 		return
 	var address := _address_edit.text.strip_edges()
 	if address.is_empty():
-		_set_status("Type the host's address first (e.g. 192.168.1.7).")
+		_set_status(tr("Type the host's address first (e.g. 192.168.1.7)."))
 		return
 	var port := _port_value()
 	if port <= 0:
-		_set_status("Invalid port — enter a number between 1 and 65535.")
+		_set_status(tr("Invalid port — enter a number between 1 and 65535."))
 		return
 	if not LanSession.join_game(address, port, _nickname()):
-		_set_status("Could not start connecting to %s:%d." % [address, port])
+		_set_status(tr("Could not start connecting to %s:%d.") % [address, port])
 		return
 	_hide_setup_controls()
-	_set_status("Connecting to %s:%d as %s ..." % [address, port, LanSession.nickname])
+	_set_status(tr("Connecting to %s:%d as %s ...") % [address, port, LanSession.nickname])
 	_refresh_players()
 
 
@@ -190,4 +195,4 @@ func _refresh_players() -> void:
 		if not names.is_empty():
 			names += ", "
 		names += str(part["nick"])
-	_players_label.text = "PLAYERS: %d — %s" % [parts.size(), names]
+	_players_label.text = tr("PLAYERS: %d — %s") % [parts.size(), names]
