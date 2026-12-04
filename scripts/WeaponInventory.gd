@@ -123,8 +123,9 @@ const WEAPON_SHOVEL := 10
 var _infinity_text := "∞"
 
 ## Issue #179: per-tool icon shapes (mirrors the old ToolInventory
-## panel): switch = yellow bar pair, teleport = cyan ring, shield =
-## blue vertical bar. Issue #690: talk = warm speech balloon.
+## panel): teleport = cyan ring, shield = blue silhouette. The switch
+## began as a flat yellow bar pair and the talk balloon as a warm
+## filled circle (issue #690).
 ## Issue #762: rock = its cartoon BOULDER sprite (the same picture the
 ## character holds in hands and the thrown body flies — the #750
 ## weapon-picture pattern, extended to the tool).
@@ -134,12 +135,19 @@ var _infinity_text := "∞"
 ## Issue #769: the shield entry is the FALLBACK too — refresh_tools
 ## swaps it for the acting team's TINTED shield silhouette
 ## (shield_icon below), the inventory twin of the in-game dome.
+## Issue #770: switch and talk get their glyphs — switch = two arrows
+## chasing each other around a ring (hand control to the next team
+## member), talk = the comic balloon twin of the in-game SPEECH
+## balloon (SpeechBubble's white fill + dark outline, a tail at the
+## speaker, three text dots — switch_icon/dialogue_icon below). Both
+## stay STATIC: neither tool plays a team-colored effect in-game, so
+## there is no tint to preview (the #768/#769 reason does not apply).
 const TOOL_ICONS: Array = [
-	{"shape": "rect", "size": Vector2(30, 6), "color": Color(0.9, 0.9, 0.4, 1)},
+	{"shape": "swap", "color": Color(0.9, 0.9, 0.4, 1)},
 	{"shape": "ring", "radius": 9.0, "color": Color(0.2, 0.7, 0.95, 1)},
 	{"shape": "shield", "color": Color(0.25, 0.4, 0.95, 1)},
 	{"texture": preload("res://assets/weapons/rock.png")},
-	{"shape": "bubble", "radius": 10.0, "color": Color(0.98, 0.88, 0.55, 1)},
+	{"shape": "balloon"},
 ]
 
 ## Issue #64: FALLBACK icon shapes per weapon, mirroring the held-weapon
@@ -709,6 +717,24 @@ static func shield_icon(tint: Color) -> Dictionary:
 	return {"shape": "shield", "color": tint}
 
 
+## Issue #770: the SWITCH slot's glyph — two arrows chasing each other
+## around a ring (hand control to the NEXT team member). Static, in
+## the slot's classic yellow: the handover plays no team-colored
+## effect in-game, so there is no tint to preview.
+static func switch_icon() -> Dictionary:
+	return {"shape": "swap", "color": Color(0.9, 0.9, 0.4, 1)}
+
+
+## Issue #770: the TALK slot's glyph — the inventory twin of the
+## in-game SPEECH balloon (SpeechBubble): its white fill, its dark
+## outline, a tail pointing down-left at the speaker and three text
+## dots. The palette comes from SpeechBubble's own constants, so the
+## twin follows the in-game original.
+static func dialogue_icon() -> Dictionary:
+	return {"shape": "balloon",
+		"fill": SpeechBubble.FILL, "outline": SpeechBubble.OUTLINE}
+
+
 ## Issue #64: minimal icon canvas — draws one shape centered in the
 ## slot; since issue #750 it also draws a weapon's PICTURE (the dict's
 ## "texture") aspect-fitted and centered instead.
@@ -764,15 +790,63 @@ class ShapeIcon extends Control:
 				var b := TAU * (i + 0.5) / spikes
 				star.append(c + Vector2(cos(b), sin(b)) * reach * 0.38)
 			draw_colored_polygon(star, col)
-		elif shape == "bubble":
-			# Issue #690: speech balloon (talk tool icon) — circle body
-			# with a little tail down-left toward the speaker.
-			var r: float = icon.get("radius", 8.0) * icon_scale
-			draw_circle(c + Vector2(0.0, -r * 0.2), r, col)
+		elif shape == "swap":
+			# Issue #770: the Switch tool's glyph — two arrows chasing
+			# each other around a ring (the top arc runs left→right and
+			# ends pointing DOWN, the bottom arc runs right→left and
+			# ends pointing UP): hand control to the next team member.
+			var reach: float = icon.get("radius", 11.0) * icon_scale
+			draw_arc(c, reach, PI, TAU, 28, col, 3.5 * icon_scale, true)
+			draw_arc(c, reach, 0.0, PI, 28, col, 3.5 * icon_scale, true)
+			var head: float = 6.0 * icon_scale
+			var wide: float = 4.5 * icon_scale
+			# Right head: the top arc's end — travelling downward.
 			draw_colored_polygon(PackedVector2Array([
-				c + Vector2(-r * 0.45, r * 0.55),
-				c + Vector2(r * 0.25, r * 0.4),
-				c + Vector2(-r * 0.35, r * 1.3)]), col)
+				c + Vector2(reach, head * 0.7),
+				c + Vector2(reach - wide, -head * 0.5),
+				c + Vector2(reach + wide, -head * 0.5)]), col)
+			# Left head: the bottom arc's end — travelling upward.
+			draw_colored_polygon(PackedVector2Array([
+				c + Vector2(-reach, -head * 0.7),
+				c + Vector2(-reach - wide, head * 0.5),
+				c + Vector2(-reach + wide, head * 0.5)]), col)
+		elif shape == "balloon":
+			# Issue #770: the Talk tool's glyph — the inventory twin of
+			# the in-game SPEECH balloon (SpeechBubble): a white rounded
+			# box with a dark border, a tail pointing down-left at the
+			# speaker and three little text dots. The palette defaults
+			# to the balloon's own constants, so the twin follows the
+			# in-game original.
+			var fill: Color = icon.get("fill", SpeechBubble.FILL)
+			var outline: Color = icon.get("outline", SpeechBubble.OUTLINE)
+			var bw: float = 27.0 * icon_scale
+			var bh: float = 16.0 * icon_scale
+			var x0: float = c.x - bw * 0.5
+			var yb: float = c.y + bh * 0.5 - 3.0 * icon_scale
+			var box := StyleBoxFlat.new()
+			box.bg_color = fill
+			box.set_border_width_all(int(2.0 * icon_scale))
+			box.border_color = outline
+			box.set_corner_radius_all(int(5.0 * icon_scale))
+			box.draw(get_canvas_item(),
+				Rect2(Vector2(x0, yb - bh), Vector2(bw, bh)))
+			# The tail: an outline triangle tucked under the border,
+			# then the fill triangle on top (SpeechBubble's own
+			# two-pass trick — the mouth opens where the tail meets
+			# the body).
+			draw_colored_polygon(PackedVector2Array([
+				Vector2(x0 + 3.0 * icon_scale, yb - 2.0 * icon_scale),
+				Vector2(x0 + 13.0 * icon_scale, yb - 2.0 * icon_scale),
+				Vector2(x0 - 4.0 * icon_scale, yb + 8.0 * icon_scale)]), outline)
+			draw_colored_polygon(PackedVector2Array([
+				Vector2(x0 + 4.5 * icon_scale, yb - 3.0 * icon_scale),
+				Vector2(x0 + 11.5 * icon_scale, yb - 3.0 * icon_scale),
+				Vector2(x0 - 1.5 * icon_scale, yb + 5.0 * icon_scale)]), fill)
+			# Three text dots down the balloon's middle.
+			for i in 3:
+				draw_circle(Vector2(
+					c.x + (i - 1.0) * 6.5 * icon_scale,
+					yb - bh * 0.5), 1.7 * icon_scale, outline)
 		elif shape == "shield":
 			# Issue #769: the shield tool's glyph — the heater-shield
 			# silhouette (flat top, sides tapering to a point), the
