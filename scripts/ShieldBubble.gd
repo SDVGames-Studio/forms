@@ -1,0 +1,184 @@
+class_name ShieldBubble
+extends Node2D
+## Issue #769: the Shield tool's VISUALIZATION — the cartoon energy
+## dome that wraps a shielded figure. The old issue-#170 bubble was a
+## flat translucent ColorRect; this is its replacement, drawn entirely
+## in code — no assets — in the same flat-fill cartoon language as
+## TeleportFx (#768) and CartoonBlast (#718): a bold dark rim, a
+## team-tinted field, a white gloss arc and sparkles riding the inner
+## ring. The dome BREATHES while it stands, so an active shield reads
+## at a glance even from across the level.
+##
+## The dome follows the figure for free: it is parented to the
+## Character (whose origin is the body center) and needs no
+## positioning. When the shield ends, the visualization answers with
+## the moment itself:
+##
+##   BLOCK — the blocked attack (#255: the shield absorbs ONE hit)
+##     pops the dome: it swells, scatters team-tinted flecks and
+##     fades (pop_break);
+##   CLEAR — the quiet clear at the team's fresh turn just sinks the
+##     dome away (dismiss).
+##
+## Purely visual: nothing in the game reads this node (Character keeps
+## owning the `shielded` flag), it is a Node2D so it can never eat a
+## click, and it frees itself when an end animation finishes.
+
+enum State { HOLD, BREAK, FADE }
+
+## The shared dark cartoon outline of the weapon/character art (the
+## same value as TeleportFx, so every effect rims identically).
+const OUTLINE := Color(0.13, 0.10, 0.08, 1.0)
+## Tint for a figure that carries no team color (should not happen in
+## play — every Player/Npc owns one): the classic shield blue the
+## tool's inventory glyph has always worn.
+const FALLBACK_COLOR := Color(0.25, 0.4, 0.95, 1.0)
+## The white gloss of the dome (TeleportFx's white-hot core).
+const CORE := Color(1.0, 0.97, 0.86, 1.0)
+
+## Dome radius in px — the figure body is 64 px (CharacterStats.
+## BODY_SIZE); the dome wraps it with a margin so the rim clears the
+## held weapon's idle pose and the health bar's strip.
+const RADIUS := 40.0
+## One breathing cycle of the standing dome (seconds).
+const PULSE_TIME := 1.6
+## How long the BLOCK pop plays (seconds).
+const BREAK_TIME := 0.5
+## How long the quiet end-of-turn fade plays (seconds).
+const FADE_TIME := 0.3
+
+## The team color the dome is tinted with.
+var tint := FALLBACK_COLOR
+
+## Which phase the dome is in: breathing (HOLD), popping on a blocked
+## hit (BREAK) or sinking away quietly (FADE).
+var state: int = State.HOLD
+
+## Seconds since the dome was raised — drives the breathing in HOLD
+## and the progress of the end animations.
+var _clock := 0.0
+
+## Sparkle angles on the inner ring — evenly spread with jitter so
+## two domes side by side never look photocopied.
+var _sparkle_angles: PackedFloat32Array = []
+
+## Fleck flight angles for the BREAK pop (mirrors TeleportFx's
+## sparkle angles).
+var _fleck_angles: PackedFloat32Array = []
+
+
+func _init() -> void:
+	for i in 5:
+		_sparkle_angles.append(TAU * i / 5.0 + randf() * 0.6)
+	for i in 8:
+		_fleck_angles.append(TAU * i / 8.0 + randf() * 0.4)
+
+
+## Wrap `figure` in the dome: parented to it (follows every move and
+## gravity-frame tumble for free), tinted with its team color,
+## breathing until popped or dismissed. Nothing else tracks it.
+static func raise(figure: Node2D) -> ShieldBubble:
+	var bubble := ShieldBubble.new()
+	bubble.name = "Shield"
+	var color = figure.get("team_color")
+	if color is Color:
+		bubble.tint = color
+	figure.add_child(bubble)
+	return bubble
+
+
+## The blocked hit: swell, scatter flecks, fade — then free.
+func pop_break() -> void:
+	state = State.BREAK
+	_clock = 0.0
+
+
+## The quiet clear (the team's fresh turn): sink the dome, free.
+func dismiss() -> void:
+	state = State.FADE
+	_clock = 0.0
+
+
+func _process(delta: float) -> void:
+	_clock += delta
+	if state != State.HOLD:
+		var duration := BREAK_TIME if state == State.BREAK else FADE_TIME
+		if _clock >= duration:
+			queue_free()
+			return
+	queue_redraw()
+
+
+func _draw() -> void:
+	match state:
+		State.BREAK:
+			_draw_break()
+		State.FADE:
+			_draw_fade()
+		_:
+			_draw_hold()
+
+
+## End-animation progress 0→1 (0 while HOLD).
+func _progress() -> float:
+	if state == State.HOLD:
+		return 0.0
+	return minf(_clock / (BREAK_TIME if state == State.BREAK else FADE_TIME),
+			1.0)
+
+
+## HOLD: the breathing dome — a barely-there team-tinted field so the
+## figure under it stays readable, a fat outlined rim, the white gloss
+## arc and sparkles orbiting the inner ring.
+func _draw_hold() -> void:
+	var pulse: float = 0.5 + 0.5 * sin(_clock * TAU / PULSE_TIME)
+	var r: float = RADIUS * (1.0 + 0.035 * pulse)
+	draw_circle(Vector2.ZERO, r, Color(tint, 0.10 + 0.07 * pulse))
+	draw_arc(Vector2.ZERO, r, 0.0, TAU, 48, Color(OUTLINE, 0.85), 4.0, true)
+	draw_arc(Vector2.ZERO, r - 5.0, 0.0, TAU, 48,
+			Color(tint, 0.55 + 0.25 * pulse), 3.0, true)
+	# The gloss: a short white arc on the upper-left, like a shine.
+	draw_arc(Vector2.ZERO, r - 10.0, PI * 1.02, PI * 1.42, 12,
+			Color(CORE, 0.75), 3.0, true)
+	# Sparkles ride the inner ring, slowly orbiting.
+	var spin: float = _clock * (TAU / 9.0)
+	for ang in _sparkle_angles:
+		var a: float = ang + spin
+		var c := Vector2(cos(a), sin(a)) * (r - 10.0)
+		draw_circle(c, 2.2, Color(CORE, 0.65))
+
+
+## BREAK: the dome swells and bursts — the field burns off, the rim
+## races outward and thins, team-tinted flecks scatter with it.
+func _draw_break() -> void:
+	var progress := _progress()
+	var open: float = 1.0 - pow(1.0 - progress, 3.0)
+	var alpha: float = pow(1.0 - progress, 1.2)
+	var r: float = RADIUS * (1.0 + 0.45 * open)
+	draw_circle(Vector2.ZERO, r * (1.0 - 0.25 * open),
+			Color(tint, 0.14 * alpha))
+	draw_arc(Vector2.ZERO, r, 0.0, TAU, 48,
+			Color(OUTLINE, 0.85 * alpha), maxf(4.0 - 3.0 * open, 1.0), true)
+	draw_arc(Vector2.ZERO, r - 4.0, 0.0, TAU, 48,
+			Color(tint, 0.6 * alpha), maxf(3.0 - 2.2 * open, 1.0), true)
+	for ang in _fleck_angles:
+		var dir := Vector2(cos(ang), sin(ang))
+		var dist: float = RADIUS * (0.55 + 0.75 * open)
+		var c := dir * dist
+		var sz: float = maxf(5.0 * (1.0 - open), 0.5)
+		draw_circle(c, sz, Color(OUTLINE, alpha))
+		draw_circle(c, sz * 0.55, Color(tint, alpha))
+
+
+## FADE: the quiet clear — the dome just sinks away.
+func _draw_fade() -> void:
+	var progress := _progress()
+	var alpha: float = pow(1.0 - progress, 1.3)
+	var r: float = RADIUS * (1.0 - 0.12 * progress)
+	draw_circle(Vector2.ZERO, r, Color(tint, 0.12 * alpha))
+	draw_arc(Vector2.ZERO, r, 0.0, TAU, 48, Color(OUTLINE, 0.85 * alpha),
+			4.0, true)
+	draw_arc(Vector2.ZERO, r - 5.0, 0.0, TAU, 48,
+			Color(tint, 0.6 * alpha), 3.0, true)
+	draw_arc(Vector2.ZERO, r - 10.0, PI * 1.02, PI * 1.42, 12,
+			Color(CORE, 0.7 * alpha), 3.0, true)

@@ -212,12 +212,6 @@ func _apply_team_shape() -> void:
 	_keep_weapon_in_front()
 
 
-## Issue #221 heritage: the Shield bubble's box — the NPC-side geometry.
-func _shield_offsets() -> Vector4:
-	return Vector4(-BAR_WIDTH / 2.0 - 4.0, -44.0 - BAR_HEIGHT - 8.0,
-			BAR_WIDTH / 2.0 + 4.0, -44.0 + 24.0)
-
-
 func _ready() -> void:
 	# Issue #39 rework: characters collide with each other (world + both
 	# character layers) but never push — a walking figure is simply BLOCKED
