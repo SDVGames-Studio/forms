@@ -2,15 +2,20 @@ extends Node
 ## Regression check for issue #769: the Shield tool gets its
 ## VISUALIZATION on every side it appears —
 ##   1. IN-GAME (ShieldBubble): set_shielded(true) wraps the figure in
-##      a LIVE team-tinted energy dome (a ShieldBubble child that is
+##      a LIVE team-tinted energy shield (a ShieldBubble child that is
 ##      not a Control, so it can never eat a click);
+##   1b. THE REWORK (owner 2026-12-04: "shield should be the same
+##      shape as the character"): the shield copies the figure's
+##      team_shape silhouette — a triangle figure wears a triangular
+##      shield; an unknown shape falls back to the circle dome;
 ##   2. THE BLOCK: a blocked attack still lands no damage (#255 rule)
-##      and POPS the dome's break animation, which frees itself;
-##   3. THE QUIET CLEAR: the end-of-turn clear sinks the dome away
+##      and POPS the shield's break animation, which frees itself;
+##   3. THE QUIET CLEAR: the end-of-turn clear sinks the shield away
 ##      with the fade animation, which frees itself too;
-##   4. IN THE INVENTORY: WeaponInventory.shield_icon maps the team
-##      tint, the Shield slot's fallback glyph is the new silhouette,
-##      and the ShapeIcon draws it without errors.
+##   4. IN THE INVENTORY: WeaponInventory.shield_icon maps the acting
+##      team's tint AND silhouette (one of the five figure shapes),
+##      the Shield slot's fallback glyph is the heater shield, and the
+##      ShapeIcon draws every figure glyph without errors.
 ##
 ## Run headless: godot --headless res://tests/test_issue769.tscn
 ## The printed ok=true/false verdict is authoritative.
@@ -32,7 +37,7 @@ func _check(condition: bool, message: String) -> void:
 func _ready() -> void:
 	await get_tree().process_frame
 
-	# --- 1) The dome wraps a shielded figure -------------------------
+	# --- 1) The shield wraps a shielded figure ------------------------
 	var hero: CharacterBody2D = PlayerScript.new()
 	hero.add_to_group("player_team")
 	add_child(hero)
@@ -40,20 +45,22 @@ func _ready() -> void:
 	hero.set_shielded(true)
 	var dome: Node = hero.get_node_or_null("Shield")
 	_check(dome is ShieldBubble,
-		"set_shielded(true) must wrap the figure in a ShieldBubble dome")
+		"set_shielded(true) must wrap the figure in a ShieldBubble shield")
 	_check(bool(hero.get("shielded")),
-		"raising the dome must keep the shielded flag set")
+		"raising the shield must keep the shielded flag set")
 	if dome is ShieldBubble:
 		_check(dome.tint == hero.get("team_color"),
-			"the dome must be tinted with the figure's team color")
+			"the shield must be tinted with the figure's team color")
+		_check(dome.shape == str(hero.get("team_shape")),
+			"the shield must copy the figure's team_shape silhouette")
 		_check(dome.state == ShieldBubble.State.HOLD,
-			"a fresh dome must be in the breathing HOLD state")
+			"a fresh shield must be in the breathing HOLD state")
 		_check(not (dome is Control),
-			"the dome must not be a Control — it can never eat a click")
-		# The dome must survive and keep breathing through frames.
+			"the shield must not be a Control — it can never eat a click")
+		# The shield must survive and keep breathing through frames.
 		await get_tree().create_timer(0.25).timeout
 		_check(is_instance_valid(dome),
-			"the standing dome must keep breathing, not free itself")
+			"the standing shield must keep breathing, not free itself")
 
 	# --- 2) A blocked attack pops the break animation -----------------
 	hero.set("health", 60)
@@ -64,31 +71,64 @@ func _ready() -> void:
 		"blocking ONE attack must consume (remove) the shield")
 	_check(is_instance_valid(dome)
 			and dome.state == ShieldBubble.State.BREAK,
-		"the blocked hit must pop the dome's break animation")
+		"the blocked hit must pop the shield's break animation")
 	await get_tree().create_timer(
 			ShieldBubble.BREAK_TIME + 0.35).timeout
 	_check(not is_instance_valid(dome),
-		"the break animation must free the dome when it ends")
+		"the break animation must free the shield when it ends")
 	hero.take_damage(10)
 	_check(int(hero.get("health")) == 50,
 		"after the block the shield is gone — the next attack must land")
 
-	# --- 3) The quiet clear sinks the dome away -----------------------
+	# --- 3) The quiet clear sinks the shield away ---------------------
 	hero.set_shielded(true)
 	var dome2: Node = hero.get_node_or_null("Shield")
 	_check(dome2 is ShieldBubble,
-		"the dome must be raisable again after a pop")
+		"the shield must be raisable again after a pop")
 	hero.set_shielded(false)
 	_check(not bool(hero.get("shielded")),
 		"the quiet clear must clear the shielded flag")
 	_check(is_instance_valid(dome2)
 			and dome2.state == ShieldBubble.State.FADE,
-		"the quiet clear must sink the dome with the fade animation")
+		"the quiet clear must sink the shield with the fade animation")
 	await get_tree().create_timer(
 			ShieldBubble.FADE_TIME + 0.2).timeout
 	_check(not is_instance_valid(dome2),
-		"the fade animation must free the dome when it ends")
+		"the fade animation must free the shield when it ends")
 	hero.queue_free()
+
+	# --- 1b) The rework: the shield copies the figure's shape ---------
+	var buddy: CharacterBody2D = PlayerScript.new()
+	buddy.add_to_group("player_team")
+	add_child(buddy)
+	await get_tree().process_frame
+	# A triangle figure wears a TRIANGULAR shield.
+	buddy.set("team_shape", "triangle")
+	buddy.set_shielded(true)
+	var twin: Node = buddy.get_node_or_null("Shield")
+	_check(twin is ShieldBubble,
+		"a triangle figure must get its ShieldBubble shield")
+	if twin is ShieldBubble:
+		_check(twin.shape == "triangle",
+			"a triangle figure's shield must be the triangle silhouette")
+		_check(ShieldBubble.SHAPES.has(str(buddy.get("team_shape"))),
+			"the figure's team_shape must be a copyable silhouette")
+	buddy.set_shielded(false)
+	# Let the fading twin free itself first — two live shields on one
+	# figure would collide on the "Shield" child name.
+	await get_tree().create_timer(
+			ShieldBubble.FADE_TIME + 0.15).timeout
+	# An unknown shape falls back to the circle dome (never crashes).
+	buddy.set("team_shape", "hexagon")
+	buddy.set_shielded(true)
+	var odd: Node = buddy.get_node_or_null("Shield")
+	_check(odd is ShieldBubble,
+		"an unknown team_shape must still raise a shield")
+	if odd is ShieldBubble:
+		_check(odd.shape == "circle",
+			"an unknown team_shape must fall back to the circle dome")
+	buddy.set_shielded(false)
+	buddy.queue_free()
 
 	# --- 4) The inventory glyph ---------------------------------------
 	var blue := Color(0.25, 0.4, 0.95, 1)
@@ -99,20 +139,29 @@ func _ready() -> void:
 		"the Shield slot's fallback glyph must be the shield silhouette")
 	_check(fallback.get("color") == blue,
 		"the fallback glyph must keep the classic shield blue")
-	var glyph := InvScript.shield_icon(team_tint)
-	_check(glyph["shape"] == "shield" and glyph["color"] == team_tint,
-		"shield_icon must map the acting team's tint to the silhouette")
-	# The glyph must draw: ShapeIcon is the inventory's icon canvas.
-	var shown: Control = InvScript.ShapeIcon.new()
-	shown.icon = glyph
-	shown.icon_scale = 2.0
-	shown.size = Vector2(60, 44)
-	add_child(shown)
-	shown.queue_redraw()
+	var glyph := InvScript.shield_icon(team_tint, "triangle")
+	_check(glyph["shape"] == "triangle" and glyph["color"] == team_tint,
+		"shield_icon must copy the acting team's silhouette and tint")
+	var unknown: Dictionary = InvScript.shield_icon(team_tint, "hexagon")
+	_check(str(unknown.get("shape")) == "shield"
+			and unknown.get("color") == team_tint,
+		"an unknown shape must keep the heater-shield fallback glyph")
+	# Every figure glyph must draw: ShapeIcon is the inventory's icon
+	# canvas — exercise all five silhouettes the shield can copy.
+	var figs: Array = []
+	for shape_name in ShieldBubble.SHAPES:
+		var fig: Control = InvScript.ShapeIcon.new()
+		fig.icon = InvScript.shield_icon(team_tint, shape_name)
+		fig.icon_scale = 2.0
+		fig.size = Vector2(60, 44)
+		add_child(fig)
+		fig.queue_redraw()
+		figs.append(fig)
 	await get_tree().process_frame
-	_check(is_instance_valid(shown),
-		"the shield glyph must survive being drawn")
-	shown.queue_free()
+	for fig in figs:
+		_check(is_instance_valid(fig),
+			"every figure-shape glyph must survive being drawn")
+		fig.queue_free()
 
 	var ok := failures == 0
 	print("ok=%s" % str(ok).to_lower())

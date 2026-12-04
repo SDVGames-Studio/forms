@@ -58,7 +58,8 @@ var health: int = MAX_HEALTH
 ## Issue #255 rework: the shield blocks ONE attack — the block consumes
 ## it. Every figure shields the same way, player's or computer's.
 ## Issue #769: the flat ColorRect bubble became the code-drawn cartoon
-## energy dome (ShieldBubble), tinted with the team color.
+## energy shield (ShieldBubble), tinted with the team color; the
+## 2026-12-04 rework shaped it like the figure's own body silhouette.
 var shielded := false
 var _shield_bubble: ShieldBubble
 
@@ -360,12 +361,13 @@ func set_display_name(value: String) -> void:
 		label.text = value
 
 
-## Issue #170: toggle the energy shield (and its visual dome).
+## Issue #170: toggle the energy shield (and its visual shield).
 ## Issue #611 heritage: both sides share ONE body and ONE bubble now.
-## Issue #769: the dome is the code-drawn ShieldBubble, tinted with the
-## figure's team color. `blocked` marks the shield being consumed BY A
-## BLOCKED ATTACK (take_damage) — the dome then plays its break pop;
-## the quiet clear (the team's fresh turn) just sinks it away.
+## Issue #769: the shield is the code-drawn ShieldBubble, tinted with
+## the figure's team color and SHAPED like its team_shape silhouette
+## (the 2026-12-04 rework). `blocked` marks the shield being consumed
+## BY A BLOCKED ATTACK (take_damage) — the shield then plays its break
+## pop; the quiet clear (the team's fresh turn) just sinks it away.
 func set_shielded(value: bool, blocked := false) -> void:
 	shielded = value
 	if shielded:

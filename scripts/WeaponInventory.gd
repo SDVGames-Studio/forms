@@ -133,8 +133,10 @@ var _infinity_text := "∞"
 ## runs, refresh_tools swaps it for the ACTING team's chosen teleport
 ## style glyph in the team's color (teleport_icon below).
 ## Issue #769: the shield entry is the FALLBACK too — refresh_tools
-## swaps it for the acting team's TINTED shield silhouette
-## (shield_icon below), the inventory twin of the in-game dome.
+## swaps it for the ACTING team's body silhouette in the team's
+## tint (shield_icon below), the inventory twin of the in-game
+## character-shaped shield. Issue #769 rework (owner 2026-12-04):
+## "shield should be the same shape as the character".
 ## Issue #770: switch and talk get their glyphs — switch = two arrows
 ## chasing each other around a ring (hand control to the next team
 ## member), talk = the comic balloon twin of the in-game SPEECH
@@ -677,9 +679,13 @@ func refresh_tools() -> void:
 			hop_glyph.icon = hop_icon
 			hop_glyph.queue_redraw()
 		# Issue #769: the SHIELD slot's glyph wears the ACTING team's color
-		# too — the inventory previews the team-tinted energy dome that
-		# wraps the team's shielded figures (the #768 teleport pattern).
-		var dome_icon := shield_icon(hop_color)
+		# AND silhouette (the #768 teleport pattern) — the inventory
+		# previews the character-shaped shield that wraps the team's
+		# shielded figures. Issue #769 rework (2026-12-04): the glyph
+		# copies the acting team's team_shape, "same shape as the
+		# character"; an unknown shape keeps the heater-shield fallback.
+		var dome_icon := shield_icon(hop_color,
+				str(active.get("team_shape")))
 		var dome_glyph: ShapeIcon = _tool_slots[ToolState.TOOL_SHIELD].get_child(0)
 		if dome_glyph.icon != dome_icon:
 			dome_glyph.icon = dome_icon
@@ -710,10 +716,17 @@ static func teleport_icon(style: String, tint: Color) -> Dictionary:
 	return {"shape": shape, "color": tint}
 
 
-## Issue #769: the SHIELD slot's glyph — the cartoon heater-shield
-## silhouette tinted with the acting team's color, the inventory twin
-## of the in-game energy dome (ShieldBubble).
-static func shield_icon(tint: Color) -> Dictionary:
+## Issue #769: the SHIELD slot's glyph — the acting team's OWN body
+## silhouette in the team's tint, the inventory twin of the in-game
+## character-shaped shield (ShieldBubble). Issue #769 rework (owner
+## 2026-12-04): "shield should be the same shape as the character" —
+## the glyph copies the team's team_shape (one of the figure
+## silhouettes ShieldBubble.SHAPES knows). An unknown or missing
+## shape keeps the cartoon heater-shield silhouette — the classic
+## fallback glyph.
+static func shield_icon(tint: Color, shape := "shield") -> Dictionary:
+	if ShieldBubble.SHAPES.has(shape):
+		return {"shape": shape, "radius": 11.0, "color": tint}
 	return {"shape": "shield", "color": tint}
 
 
@@ -847,10 +860,44 @@ class ShapeIcon extends Control:
 				draw_circle(Vector2(
 					c.x + (i - 1.0) * 6.5 * icon_scale,
 					yb - bh * 0.5), 1.7 * icon_scale, outline)
+		elif ShieldBubble.SHAPES.has(shape):
+			# Issue #769 rework: the figure silhouettes — the Shield slot's
+			# glyph copies the acting team's body shape (square, circle,
+			# triangle, star, ellipse), drawn flat in the team tint, the
+			# inventory twin of the in-game character-shaped shield. An
+			# ellipse body renders as a circle on the square figure control
+			# (ModularCharacterVisual scales by its control's aspect), so
+			# the glyph mirrors that with a gentle vertical squeeze.
+			var reach: float = icon.get("radius", 11.0) * icon_scale
+			match shape:
+				"triangle":
+					draw_colored_polygon(PackedVector2Array([
+						c + Vector2(0.0, -reach * 0.95),
+						c + Vector2(reach * 0.85, reach * 0.78),
+						c + Vector2(-reach * 0.85, reach * 0.78)]), col)
+				"star":
+					var star := PackedVector2Array()
+					for i in 10:
+						var a := -PI / 2.0 + TAU * i / 10.0
+						var rad: float = reach * 0.95 \
+								if i % 2 == 0 else reach * 0.43
+						star.append(c + Vector2(cos(a), sin(a)) * rad)
+					draw_colored_polygon(star, col)
+				"ellipse":
+					draw_set_transform(c, 0.0, Vector2(1.0, 0.78))
+					draw_circle(Vector2.ZERO, reach * 0.85, col)
+					draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+				"square":
+					var half: float = reach * 0.8
+					draw_rect(Rect2(c - Vector2(half, half),
+							Vector2(half, half) * 2.0), col)
+				_:
+					draw_circle(c, icon.get("radius", 11.0) * icon_scale, col)
 		elif shape == "shield":
-			# Issue #769: the shield tool's glyph — the heater-shield
-			# silhouette (flat top, sides tapering to a point), the
-			# inventory twin of the in-game energy dome.
+			# Issue #769: the shield tool's FALLBACK glyph — the
+			# heater-shield silhouette (flat top, sides tapering to a
+			# point), worn when no figure is acting or its shape is
+			# unknown.
 			var reach: float = icon.get("radius", 11.0) * icon_scale
 			var half: float = reach * 0.78
 			draw_colored_polygon(PackedVector2Array([
