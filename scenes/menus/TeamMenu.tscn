@@ -241,6 +241,20 @@ unique_name_in_owner = true
 custom_minimum_size = Vector2(200, 44)
 layout_mode = 2
 
+[node name="TeleportRow" type="HBoxContainer" parent="Layout/Columns/Column/Scroll/Rows"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="TeleportLabel" type="Label" parent="Layout/Columns/Column/Scroll/Rows/TeleportRow"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "Teleport FX:"
+
+[node name="TeleportStyleSelect" type="OptionButton" parent="Layout/Columns/Column/Scroll/Rows/TeleportRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(200, 44)
+layout_mode = 2
+
 [node name="MembersPanel" type="PanelContainer" parent="Layout/Columns/Column/Scroll/Rows"]
 layout_mode = 2
 

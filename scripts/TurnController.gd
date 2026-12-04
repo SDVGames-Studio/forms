@@ -781,6 +781,12 @@ func _begin_turn(team: String) -> void:
 		# otherwise the player team could never act again (issue #85).
 		if team == TEAM_PLAYER and active_member.has_method("set_controlled"):
 			active_member.set_controlled(true)
+	# Issue #768: the inventory's TELEPORT glyph follows the acting
+	# team's chosen teleport style — refresh the tool slots now that
+	# the turn's member (and its team color) is known. Safe on AI turns
+	# too: refresh_tools only re-reads slot state, and its guards drop
+	# a freed active member.
+	WeaponInventory.refresh_tools()
 	_update_label()
 	# Issue #252: debug action log — whose turn just began.
 	var actor: Variant = team

@@ -128,6 +128,9 @@ var _infinity_text := "∞"
 ## Issue #762: rock = its cartoon BOULDER sprite (the same picture the
 ## character holds in hands and the thrown body flies — the #750
 ## weapon-picture pattern, extended to the tool).
+## Issue #768: the teleport entry is only the FALLBACK — once a level
+## runs, refresh_tools swaps it for the ACTING team's chosen teleport
+## style glyph in the team's color (teleport_icon below).
 const TOOL_ICONS: Array = [
 	{"shape": "rect", "size": Vector2(30, 6), "color": Color(0.9, 0.9, 0.4, 1)},
 	{"shape": "ring", "radius": 9.0, "color": Color(0.2, 0.7, 0.95, 1)},
@@ -649,6 +652,19 @@ func refresh_tools() -> void:
 	var active: Node = TurnController.active_member
 	var weapons_blocked: bool = is_instance_valid(active) \
 			and tools.has_used_tool(active)
+	# Issue #768: the TELEPORT slot's glyph follows the ACTING team's
+	# chosen teleport style (the team customization menu picks it per
+	# team), drawn in the team's color — the inventory previews the
+	# effect the team's hops play (TeleportFx). No active figure
+	# (menu boot, the turn-start handover): the classic cyan ring.
+	var hop_color = active.get("team_color") if is_instance_valid(active) else null
+	if hop_color is Color:
+		var hop_icon := teleport_icon(
+				GameConfig.team_teleport_style_for_color(hop_color), hop_color)
+		var hop_glyph: ShapeIcon = _tool_slots[ToolState.TOOL_TELEPORT].get_child(0)
+		if hop_glyph.icon != hop_icon:
+			hop_glyph.icon = hop_icon
+			hop_glyph.queue_redraw()
 	for i in _slots.size():
 		# Issue #305: a spent weapon grays out too — its budget is gone.
 		var spent: bool = not uses_are_infinite(i) \
@@ -662,6 +678,17 @@ func refresh_tools() -> void:
 			slot.modulate = Color.WHITE
 		else:
 			slot.modulate = Color(1, 1, 1, 0.35)
+
+
+## Issue #768: the TELEPORT slot's glyph for one teleport style —
+## the style names double as ShapeIcon shape names ("ring" is the
+## classic fallback; an unknown style keeps the ring). The tint is the
+## acting team's color, so the slot previews the team's hop effect.
+static func teleport_icon(style: String, tint: Color) -> Dictionary:
+	var shape := "ring"
+	if ["beam", "vortex", "burst"].has(style):
+		shape = style
+	return {"shape": shape, "color": tint}
 
 
 ## Issue #64: minimal icon canvas — draws one shape centered in the
@@ -691,6 +718,34 @@ class ShapeIcon extends Control:
 		elif shape == "ring":
 			# Issue #179: outlined circle (teleport tool icon).
 			draw_arc(c, icon.get("radius", 8.0) * icon_scale, 0.0, TAU, 32, col, 4.0, true)
+		elif shape == "beam":
+			# Issue #768: teleport BEAM style — a vertical light shaft
+			# with rounded caps (the glyph twin of the in-game beam).
+			var bw: float = 10.0 * icon_scale
+			var bh: float = 26.0 * icon_scale
+			draw_rect(Rect2(c.x - bw * 0.5, c.y - bh * 0.5, bw, bh), col)
+			draw_circle(c + Vector2(0.0, -bh * 0.5), bw * 0.5, col)
+			draw_circle(c + Vector2(0.0, bh * 0.5), bw * 0.5, col)
+		elif shape == "vortex":
+			# Issue #768: teleport VORTEX style — three sweeping arcs
+			# around a center dot (the spiral's signature).
+			var vr: float = icon.get("radius", 9.0) * icon_scale
+			for arm in 3:
+				var start := TAU * arm / 3.0
+				draw_arc(c, vr, start, start + 2.1, 20, col, 3.0, true)
+			draw_circle(c, 2.5 * icon_scale, col)
+		elif shape == "burst":
+			# Issue #768: teleport BURST style — the comic poof star
+			# (the in-game burst's little twin).
+			var reach: float = icon.get("radius", 10.0) * icon_scale
+			var star := PackedVector2Array()
+			var spikes := 8
+			for i in spikes:
+				var a := TAU * i / spikes
+				star.append(c + Vector2(cos(a), sin(a)) * reach)
+				var b := TAU * (i + 0.5) / spikes
+				star.append(c + Vector2(cos(b), sin(b)) * reach * 0.38)
+			draw_colored_polygon(star, col)
 		elif shape == "bubble":
 			# Issue #690: speech balloon (talk tool icon) — circle body
 			# with a little tail down-left toward the speaker.

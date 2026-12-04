@@ -259,6 +259,16 @@ const LANGUAGES: Array[String] = ["English", "Spanish", "Russian", "French", "Ar
 ## (also the fallback for a stored value that is no longer supported).
 const DEFAULT_LANGUAGE := "English"
 
+## Issue #768: the TELEPORT appearance styles a team may pick — chosen
+## per team in the team customization menu; every hop that team's
+## figures make (player tool and NPC shortcut alike) pops the chosen
+## effect in the team's color (TeleportFx).
+const TELEPORT_STYLES: Array[String] = ["ring", "beam", "vortex", "burst"]
+## Issue #768: the style every team teleports with unless configured
+## otherwise (also the fallback for a stored value no longer supported)
+## — the ring, the classic look the tool's cyan icon has always worn.
+const DEFAULT_TELEPORT_STYLE := "ring"
+
 
 ## Issue #226: the default set of teams = the teams that are in the
 ## levels, with NEUTRAL names (owner rework: no player/enemies concept
@@ -283,6 +293,7 @@ static func default_teams() -> Array:
 			"shape": team_shape, "names": first_names,
 			"skill": ai_skill, "friendly_fire": ai_friendly_fire,
 			"language": DEFAULT_LANGUAGE,
+			"teleport_style": DEFAULT_TELEPORT_STYLE,
 			"controller": "computer",
 			"level_members": DEFAULT_TEAM_MEMBERS,
 		},
@@ -292,6 +303,7 @@ static func default_teams() -> Array:
 			"names": member_names_for.call(),
 			"skill": ai_skill, "friendly_fire": ai_friendly_fire,
 			"language": DEFAULT_LANGUAGE,
+			"teleport_style": DEFAULT_TELEPORT_STYLE,
 			"controller": "computer",
 			"level_members": DEFAULT_TEAM_MEMBERS,
 		},
@@ -301,6 +313,7 @@ static func default_teams() -> Array:
 			"names": member_names_for.call(),
 			"skill": ai_skill, "friendly_fire": ai_friendly_fire,
 			"language": "Russian",
+			"teleport_style": DEFAULT_TELEPORT_STYLE,
 			"controller": "computer",
 			"level_members": DEFAULT_TEAM_MEMBERS,
 		},
@@ -354,6 +367,24 @@ static func team_language_for_color(color: Color) -> String:
 ## missing or unsupported value falls back to the default.
 static func _valid_language(language: String) -> String:
 	return language if LANGUAGES.has(language) else DEFAULT_LANGUAGE
+
+
+## Issue #768: the teleport style of the configured team that wears
+## this COLOR (the same color→team map the language lookup uses —
+## figures carry their team's color on the field). Unknown colors
+## teleport with the default style.
+static func team_teleport_style_for_color(color: Color) -> String:
+	for team in teams:
+		if team.get("color") is Color and team["color"] == color:
+			return _valid_teleport_style(str(team.get("teleport_style",
+					DEFAULT_TELEPORT_STYLE)))
+	return DEFAULT_TELEPORT_STYLE
+
+
+## Issue #768: clamp a stored teleport style to the supported set — a
+## missing or unsupported value falls back to the default (ring).
+static func _valid_teleport_style(style: String) -> String:
+	return style if TELEPORT_STYLES.has(style) else DEFAULT_TELEPORT_STYLE
 
 
 ## Issue #208: load the saved set of teams (falling back to the default
@@ -457,6 +488,10 @@ static func _sanitize_teams(raw: Array) -> Array:
 			"skill": clampi(int(team.get("skill", 5)), 0, 10),
 			"friendly_fire": clampi(int(team.get("friendly_fire", 0)), 0, 10),
 			"language": _valid_language(str(team.get("language", DEFAULT_LANGUAGE))),
+			# Issue #768: the team's teleport appearance style, clamped the
+			# same way as the language.
+			"teleport_style": _valid_teleport_style(
+					str(team.get("teleport_style", DEFAULT_TELEPORT_STYLE))),
 			"controller": controller,
 			# Issue #394 rework v4: the level setup's own member count rides
 			# with the team (0 = unset; the level setup derives it once).

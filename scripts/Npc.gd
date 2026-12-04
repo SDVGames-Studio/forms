@@ -498,6 +498,9 @@ func _try_teleport_away(enemy: Node2D) -> bool:
 				continue
 			if _nearest_opponent_distance_at(candidate) < TELEPORT_THREAT_RANGE:
 				continue
+			# Issue #768: the hop's ORIGIN — the team's teleport FX
+			# (style picked per team) plays at BOTH ends of the hop.
+			var departure := global_position
 			global_position = candidate
 			velocity = Vector2.ZERO
 			# Issue #518: re-anchor the walking/aiming frame at the hop
@@ -507,6 +510,12 @@ func _try_teleport_away(enemy: Node2D) -> bool:
 			# Issue #475: the NPC hop uses the same teleport sound as the
 			# player tool (ToolInventory owns the player).
 			ToolInventory.play_teleport_sound()
+			# Issue #768: ... and the same team teleport FX as the player
+			# tool — every hop in the game reads as one system.
+			var fx_root: Node = get_parent()
+			if fx_root != null:
+				TeleportFx.pop_for(fx_root, self, departure, false)
+				TeleportFx.pop_for(fx_root, self, candidate, true)
 			return true
 	return false
 
