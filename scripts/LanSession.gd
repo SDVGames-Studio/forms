@@ -13,20 +13,25 @@ extends Node
 ## members) — the edit travels to the host as a request and comes
 ## back inside the next setup broadcast. Issue #756: the broadcast
 ## carries the MATCH PARAMETERS too (turn time, night regime, spawn
-## regime — the clients' read-only form fields follow the host), and
-## the host's START announces the match start to the connected
-## players before the connection closes (they keep a clear notice
-## instead of a dump to the main menu). Turning the connection into
-## a synchronized shared MATCH (figures moving over the wire) remains
-## the next step (issue #761), exactly as before this rework.
+## regime — the clients' read-only form fields follow the host).
+## Issue #761: the lobby hand-off became the real one — the host's
+## START keeps the connection OPEN and every connected player ENTERS
+## the same match: the host owns the turn order and broadcasts the
+## turn state (plus the authoritative figure snapshot at every turn
+## boundary); exactly the peer assigned to a team drives it (the host
+## can no longer play a team assigned to a connected player); the
+## acting peer's shot is replicated so every machine re-simulates the
+## same shot from the same pose. Relayed movement and full physics/
+## terrain state replication remain follow-up work.
 
 signal players_changed
 signal setup_changed
 signal client_connected
 signal connection_lost(reason: String)
 ## Issue #756 (sub-issue #760): emitted on a CLIENT when the host
-## announces the match start right before the lobby connection
-## closes.
+## hands the match over — since #761 this is the REAL hand-off: the
+## broadcast has already filled GameConfig, and the client enters the
+## same level the host runs.
 signal match_started
 
 ## The nickname persists between runs (user://lan_settings.cfg).
@@ -53,9 +58,30 @@ var setup_level: Dictionary = {}
 ## spawn_regime: int} — so a client mirrors the host's form.
 var setup_params: Dictionary = {}
 ## Issue #756 (sub-issue #760): true on a client once the host
-## announced the match start — the connection is about to close,
-## but not because the host abandoned the lobby.
+## handed the match over (kept for the lobby's Back-guard; the match
+## itself is issue #761).
 var host_started := false
+
+## Issue #761: true while a SYNCHRONIZED LAN match runs — set by the
+## host's begin_match() and by the clients' _sync_match_start, and
+## reset by shutdown(). While true the connection stays open and the
+## match flows over the wire (turn state, snapshots, shot relays).
+var in_match := false
+## Issue #761: the level scene the synchronized match runs in (the
+## host's resolved pick, mirrored by the clients).
+var match_level_path := ""
+## Issue #761: the host's match world — {order: Array[String],
+## spawns: {lan_id: Vector2}} — broadcast once the host's level is
+## staged; a client buffers it here until its own level is up.
+var match_world := {}
+## Issue #761: the team id whose turn it is, published by the host's
+## TurnController so the shot relay can reject out-of-turn shots.
+var act_team := ""
+## Issue #761: set right before connection_lost fires when the loss
+## happened DURING a synchronized match (the match cannot continue
+## without the host — TurnController shows the end state instead of
+## grinding on locally).
+var lost_during_match := false
 
 var _players: Dictionary = {}
 var _setup_open := false
@@ -83,6 +109,11 @@ func host_game(port: int, nick: String) -> bool:
 	setup_level = {}
 	setup_params = {}
 	host_started = false
+	in_match = false
+	match_level_path = ""
+	match_world = {}
+	act_team = ""
+	lost_during_match = false
 	_setup_open = false
 	_players = {1: nickname}
 	players_changed.emit()
@@ -101,6 +132,11 @@ func join_game(address: String, port: int, nick: String) -> bool:
 	setup_level = {}
 	setup_params = {}
 	host_started = false
+	in_match = false
+	match_level_path = ""
+	match_world = {}
+	act_team = ""
+	lost_during_match = false
 	_setup_open = false
 	_players = {}
 	return true
@@ -119,6 +155,11 @@ func shutdown() -> void:
 	setup_level = {}
 	setup_params = {}
 	host_started = false
+	in_match = false
+	match_level_path = ""
+	match_world = {}
+	act_team = ""
+	lost_during_match = false
 	_setup_open = false
 	_players = {}
 
@@ -201,6 +242,12 @@ func _submit_nickname(nick: String) -> void:
 	if not (active and is_host):
 		return
 	var sender := multiplayer.get_remote_sender_id()
+	# Issue #761: a late joiner while the match is live is turned away
+	# — the lobby is gone; the match belongs to the connected players.
+	if in_match:
+		if sender > 0:
+			_notify_match_busy.rpc_id(sender)
+		return
 	var cleaned := nick.strip_edges().substr(0, NICK_MAX)
 	if cleaned.is_empty():
 		cleaned = "Player %d" % sender
@@ -230,14 +277,143 @@ func _request_team_change(team_index: int, team: Dictionary) -> void:
 	push_setup(setup_level)
 
 
-## Host (issue #756, sub-issue #760): announce the match start to
-## every connected player BEFORE closing the session — the clients
-## show a clear "the host started the match" state instead of a raw
-## disconnect. Call right before shutdown().
-func notify_match_started() -> void:
+## Issue #761: the host's START — hand the RESOLVED match to every
+## connected player and KEEP the connection open: the clients enter
+## the same level (their _sync_match_start fills GameConfig and fires
+## match_started), and the match then flows over the wire (turn state
+## + snapshots from this host, shot relays from the acting peers).
+## Call AFTER the teams are resolved (LevelConfigMenu's Start runs
+## its set preparation first) and BEFORE the level scene change.
+## The interactive CHOOSE spawn regime degrades to RANDOM here: the
+## chooser has no per-peer placement relay yet, and every machine
+## must resolve the SAME layout (the host's broadcast is the layout).
+func begin_match(level_path: String) -> void:
 	if not (active and is_host):
 		return
-	_notify_match_started.rpc()
+	if GameConfig.spawn_regime == SpawnRegime.REGIME_CHOOSE:
+		GameConfig.spawn_regime = SpawnRegime.REGIME_RANDOM
+	in_match = true
+	match_level_path = level_path
+	act_team = ""
+	match_world = {}
+	_sync_match_start.rpc(GameConfig.teams.duplicate(true),
+		team_peers.duplicate(true),
+		{
+			"turn_time": GameConfig.turn_time,
+			"night_regime": GameConfig.night_regime,
+			"spawn_regime": GameConfig.spawn_regime,
+		},
+		level_path, GameConfig.custom_level_name)
+
+## Issue #761: host — publish the match world (turn order + the
+## resolved spawn spots) once the host's level is staged; the clients
+## buffer it and align before their first turn. Called by the host's
+## TurnController at the start of its roll.
+func push_world(order: Array, spawns: Dictionary) -> void:
+	if not (active and is_host and in_match):
+		return
+	match_world = {"order": order.duplicate(),
+		"spawns": spawns.duplicate(true)}
+	_sync_world.rpc(match_world.duplicate(true))
+
+## Issue #761: host — publish the authoritative turn state at every
+## turn boundary (team, acting member, counters and the figure
+## snapshot). Called by the host's TurnController from _begin_turn.
+func push_turn_state(payload: Dictionary) -> void:
+	if not (active and is_host and in_match):
+		return
+	_sync_turn.rpc(payload.duplicate(true))
+
+## Issue #761: host — publish the match outcome ("" = draw). Called
+## by the host's TurnController when its win check ends the match.
+func push_match_over(winner: String) -> void:
+	if not (active and is_host and in_match):
+		return
+	_sync_match_over.rpc(winner)
+
+## Issue #761: host — publish the reassigned driver map (a connected
+## player left mid-match: their teams fall to the host, the
+## authority, so the match keeps going instead of idling).
+func push_team_peers() -> void:
+	if not (active and is_host):
+		return
+	_sync_team_peers.rpc(team_peers.duplicate(true))
+
+## Issue #761: the acting peer reports its OWN shot — the host
+## validates it really is that peer's turn and rebroadcasts it so
+## every machine re-simulates the same shot. The state dictionary:
+## {id, power, view, face, pos, slot, team, origin} (built by
+## note_local_fire).
+func note_local_fire(figure: Node2D, power: float, weapon: Node) -> void:
+	if not in_match or not is_local_driver(figure):
+		return
+	var state := {
+		"id": int(figure.get("lan_id")),
+		"power": power,
+		"view": float(figure.get("view_angle")),
+		"face": float(weapon.get("facing_sign")) if weapon != null else 1.0,
+		"pos": figure.global_position,
+		"slot": int(weapon.get("selected_weapon")) if weapon != null else 0,
+		"team": TurnController.team_id_of(figure),
+		"origin": my_peer_id(),
+	}
+	if is_host:
+		_sync_shot.rpc(state)
+	else:
+		_submit_shot.rpc_id(1, state)
+
+## Issue #761: true when THIS machine's peer drives the given figure's
+## team (the host id is 1; a team with no assignment is nobody's —
+## computer/idle, never locally driven).
+func is_local_driver(figure: Node) -> bool:
+	if not in_match:
+		return false
+	var color = figure.get("team_color")
+	if not (color is Color):
+		return false
+	for i in GameConfig.teams.size():
+		var team_color = GameConfig.teams[i].get("color")
+		if team_color is Color \
+				and (team_color as Color).is_equal_approx(color):
+			return int(team_peers.get(i, 0)) == my_peer_id()
+	return false
+
+## Issue #761: apply a remote shot on this machine — snap the acting
+## figure to the driver's pose (position, aim, facing, weapon slot)
+## and trigger the same fire. The local simulation then runs the same
+## shot (positions/hp are re-aligned by the host's next turn
+## snapshot; terrain carving may drift — see the issue's follow-ups).
+func apply_remote_shot(state: Dictionary) -> void:
+	var figure := _figure_by_lan(int(state.get("id", 0)))
+	if figure == null or not is_instance_valid(figure):
+		return
+	var pos = state.get("pos")
+	if pos is Vector2:
+		figure.global_position = pos
+		if figure is CharacterBody2D:
+			(figure as CharacterBody2D).velocity = Vector2.ZERO
+	figure.set("view_angle", float(state.get("view", 0.0)))
+	var weapon: Node = figure.get_node_or_null("Weapon")
+	if weapon != null:
+		weapon.set("selected_weapon",
+				clampi(int(state.get("slot", 0)), 0, 10))
+		# The weapon's facing sign drives the aim direction (see
+		# Weapon._process) — set it straight, bypassing the walk-derived
+		# update, so the replicated shot points the same way.
+		weapon.set("_facing", 1.0 if float(state.get("face", 1.0)) >= 0.0 else -1.0)
+	figure.call("fire", float(state.get("power", 1.0)))
+
+## Issue #761: the figure with the given LAN id (figures enter the
+## tree in the same order on every machine — see Character.lan_id).
+func _figure_by_lan(id: int) -> Node2D:
+	if id <= 0:
+		return null
+	for group in ["player_team", "enemy_team"]:
+		for figure in get_tree().get_nodes_in_group(group):
+			if is_instance_valid(figure) \
+					and int(figure.get("lan_id")) == id:
+				return figure
+	return null
 
 
 # --------------------------------------------------- client (mirror) --
@@ -273,15 +449,121 @@ func _sync_setup(teams: Array, level: Dictionary, peers: Dictionary,
 	setup_changed.emit()
 
 
-## Issue #756 (sub-issue #760): the host's start notice — the lobby
-## is ending because the MATCH is starting, not because the host
-## left.
+## Issue #761: the host's match hand-off — the RESOLVED teams, the
+## driver assignments, the match parameters and the level scene.
+## The client applies everything to GameConfig (exactly what the
+## host's Start resolved), marks the session as IN the match and
+## enters the level: the menu's match_started handler changes the
+## scene. A custom level this device does not have is caught by the
+## menu (its user://levels/<stem>.json is local to the host).
 @rpc("authority", "call_remote", "reliable")
-func _notify_match_started() -> void:
+func _sync_match_start(teams: Array, peers: Dictionary, params: Dictionary,
+		level_path: String, custom_stem: String) -> void:
 	if is_host:
 		return
+	GameConfig.teams = teams
+	team_peers = peers.duplicate(true)
+	GameConfig.level_path = level_path
+	GameConfig.custom_level_name = custom_stem
+	GameConfig.menu_team_sizes = true
+	if params.has("turn_time"):
+		GameConfig.turn_time = clampf(float(params["turn_time"]), 5.0, 120.0)
+	if params.has("night_regime"):
+		GameConfig.night_regime = bool(params["night_regime"])
+	if params.has("spawn_regime"):
+		GameConfig.spawn_regime = clampi(int(params["spawn_regime"]), 0,
+				SpawnRegime.REGIME_LABELS.size() - 1)
+	GameConfig._sync_from_teams()
+	in_match = true
+	match_level_path = level_path
+	act_team = ""
+	match_world = {}
 	host_started = true
 	match_started.emit()
+
+## Issue #761: the host's match world (turn order + spawn spots) —
+## buffered here; the client's TurnController applies it once its own
+## level is staged (whichever of the two happens first).
+@rpc("authority", "call_remote", "reliable")
+func _sync_world(world: Dictionary) -> void:
+	if is_host:
+		return
+	match_world = world.duplicate(true)
+
+## Issue #761: the host's authoritative turn state — the client's
+## TurnController aligns its active team/member with it and applies
+## the figure snapshot (hp + positions).
+@rpc("authority", "call_remote", "reliable")
+func _sync_turn(payload: Dictionary) -> void:
+	if is_host:
+		return
+	TurnController.lan_apply_turn(payload)
+
+## Issue #761: the host's match outcome ("" = draw) — the client's
+## TurnController shows the same end state the host rolled.
+@rpc("authority", "call_remote", "reliable")
+func _sync_match_over(winner: String) -> void:
+	if is_host:
+		return
+	TurnController.lan_match_over(winner)
+
+## Issue #761: the reassigned driver map (a player left mid-match).
+@rpc("authority", "call_remote", "reliable")
+func _sync_team_peers(peers: Dictionary) -> void:
+	if is_host:
+		return
+	team_peers = peers.duplicate(true)
+
+## Issue #761: a client's shot relay — the host is the authority: the
+## sender must be the peer ASSIGNED to the shot's team and it must
+## be that team's turn. Valid shots are rebroadcast (every client
+## re-simulates them; the host applies it locally right away).
+@rpc("any_peer", "call_remote", "reliable")
+func _submit_shot(state: Dictionary) -> void:
+	if not (active and is_host and in_match):
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	var team := str(state.get("team", ""))
+	var index := _team_index_for_id(team)
+	if sender <= 0 or index < 0 or int(team_peers.get(index, 0)) != sender:
+		return
+	if act_team != team:
+		return
+	_sync_shot.rpc(state)
+	apply_remote_shot(state)
+
+## Issue #761: a replicated shot — every machine EXCEPT the one that
+## fired it re-simulates it from the driver's pose (the origin peer
+## already ran its own fire; the host applied the relay directly).
+@rpc("authority", "call_remote", "reliable")
+func _sync_shot(state: Dictionary) -> void:
+	if is_host:
+		return
+	if int(state.get("origin", 0)) == my_peer_id():
+		return
+	apply_remote_shot(state)
+
+## Issue #761: the host is mid-match — a late joiner is turned away
+## with a clear reason instead of landing in a dead lobby.
+@rpc("any_peer", "call_remote", "reliable")
+func _notify_match_busy() -> void:
+	if is_host:
+		return
+	shutdown()
+	lost_during_match = false
+	connection_lost.emit("The host is already in a match — try again later.")
+
+## Issue #761: the configured team index of a LAN team id (the hero
+## team is index 0; an enemy-color id resolves through the team
+## colors). Returns -1 when unknown.
+func _team_index_for_id(team_id: String) -> int:
+	if team_id == TurnController.TEAM_PLAYER:
+		return 0
+	for team in GameConfig.teams:
+		var color = team.get("color")
+		if color is Color and "enemy:%s" % (color as Color).to_html() == team_id:
+			return GameConfig.teams.find(team)
+	return -1
 
 
 # ---------------------------------------------------- ENet callbacks --
@@ -294,6 +576,19 @@ func _on_peer_connected(_id: int) -> void:
 func _on_peer_disconnected(id: int) -> void:
 	if is_host:
 		_players.erase(id)
+		if in_match:
+			# Issue #761: a player leaving MID-MATCH — their teams fall to
+			# the HOST (the authority): the match keeps going with every
+			# team driven, instead of a remote team idling forever.
+			var reassigned := false
+			for team_index in team_peers.keys():
+				if int(team_peers[team_index]) == id:
+					team_peers[team_index] = 1
+					reassigned = true
+			if reassigned:
+				push_team_peers()
+			players_changed.emit()
+			return
 		# Teams the leaving player drove fall back to the computer.
 		for team_index in team_peers.keys():
 			if int(team_peers[team_index]) == id:
@@ -322,12 +617,13 @@ func _on_connection_failed() -> void:
 
 
 func _on_server_disconnected() -> void:
-	# Issue #756 (sub-issue #760): when the host started the match the
-	# drop is EXPECTED — the reason must say so (the flag is captured
-	# first: shutdown() resets it).
-	var started := host_started
+	# Issue #761: a loss DURING a synchronized match means the match
+	# itself is over (the host owned the turn flow) — the flag is
+	# captured first: shutdown() resets it.
+	var was_in_match := in_match
 	shutdown()
-	if started:
-		connection_lost.emit("The host started the match.")
+	if was_in_match:
+		lost_during_match = true
+		connection_lost.emit("The host left the match.")
 	else:
 		connection_lost.emit("The host closed the game.")

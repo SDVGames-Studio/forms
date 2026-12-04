@@ -11,4 +11,8 @@ func _ready() -> void:
 		NightRegime.apply(self)
 	# Issue #523: the spawn regime places the figures once the
 	# configuration has trimmed and dressed them.
-	SpawnRegime.apply(self)
+	# Issue #761: a LAN CLIENT never resolves its own layout — the
+	# host's world broadcast carries the authoritative spawn spots
+	# (applied by TurnController once it lands).
+	if not (LanSession.in_match and not LanSession.is_host):
+		SpawnRegime.apply(self)
