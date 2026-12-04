@@ -131,10 +131,13 @@ var _infinity_text := "∞"
 ## Issue #768: the teleport entry is only the FALLBACK — once a level
 ## runs, refresh_tools swaps it for the ACTING team's chosen teleport
 ## style glyph in the team's color (teleport_icon below).
+## Issue #769: the shield entry is the FALLBACK too — refresh_tools
+## swaps it for the acting team's TINTED shield silhouette
+## (shield_icon below), the inventory twin of the in-game dome.
 const TOOL_ICONS: Array = [
 	{"shape": "rect", "size": Vector2(30, 6), "color": Color(0.9, 0.9, 0.4, 1)},
 	{"shape": "ring", "radius": 9.0, "color": Color(0.2, 0.7, 0.95, 1)},
-	{"shape": "rect", "size": Vector2(16, 22), "color": Color(0.25, 0.4, 0.95, 1)},
+	{"shape": "shield", "color": Color(0.25, 0.4, 0.95, 1)},
 	{"texture": preload("res://assets/weapons/rock.png")},
 	{"shape": "bubble", "radius": 10.0, "color": Color(0.98, 0.88, 0.55, 1)},
 ]
@@ -665,6 +668,14 @@ func refresh_tools() -> void:
 		if hop_glyph.icon != hop_icon:
 			hop_glyph.icon = hop_icon
 			hop_glyph.queue_redraw()
+		# Issue #769: the SHIELD slot's glyph wears the ACTING team's color
+		# too — the inventory previews the team-tinted energy dome that
+		# wraps the team's shielded figures (the #768 teleport pattern).
+		var dome_icon := shield_icon(hop_color)
+		var dome_glyph: ShapeIcon = _tool_slots[ToolState.TOOL_SHIELD].get_child(0)
+		if dome_glyph.icon != dome_icon:
+			dome_glyph.icon = dome_icon
+			dome_glyph.queue_redraw()
 	for i in _slots.size():
 		# Issue #305: a spent weapon grays out too — its budget is gone.
 		var spent: bool = not uses_are_infinite(i) \
@@ -689,6 +700,13 @@ static func teleport_icon(style: String, tint: Color) -> Dictionary:
 	if ["beam", "vortex", "burst"].has(style):
 		shape = style
 	return {"shape": shape, "color": tint}
+
+
+## Issue #769: the SHIELD slot's glyph — the cartoon heater-shield
+## silhouette tinted with the acting team's color, the inventory twin
+## of the in-game energy dome (ShieldBubble).
+static func shield_icon(tint: Color) -> Dictionary:
+	return {"shape": "shield", "color": tint}
 
 
 ## Issue #64: minimal icon canvas — draws one shape centered in the
@@ -755,6 +773,18 @@ class ShapeIcon extends Control:
 				c + Vector2(-r * 0.45, r * 0.55),
 				c + Vector2(r * 0.25, r * 0.4),
 				c + Vector2(-r * 0.35, r * 1.3)]), col)
+		elif shape == "shield":
+			# Issue #769: the shield tool's glyph — the heater-shield
+			# silhouette (flat top, sides tapering to a point), the
+			# inventory twin of the in-game energy dome.
+			var reach: float = icon.get("radius", 11.0) * icon_scale
+			var half: float = reach * 0.78
+			draw_colored_polygon(PackedVector2Array([
+				c + Vector2(-half, -reach * 0.9),
+				c + Vector2(half, -reach * 0.9),
+				c + Vector2(half, -reach * 0.05),
+				c + Vector2(0.0, reach),
+				c + Vector2(-half, -reach * 0.05)]), col)
 		else:
 			var s: Vector2 = icon.get("size", Vector2(20, 6)) * icon_scale
 			draw_rect(Rect2(c - s / 2.0, s), col)

@@ -57,8 +57,10 @@ var health: int = MAX_HEALTH
 ## team's next turn ("defends until its next turn begins").
 ## Issue #255 rework: the shield blocks ONE attack — the block consumes
 ## it. Every figure shields the same way, player's or computer's.
+## Issue #769: the flat ColorRect bubble became the code-drawn cartoon
+## energy dome (ShieldBubble), tinted with the team color.
 var shielded := false
-var _shield_rect: ColorRect
+var _shield_bubble: ShieldBubble
 
 ## Issue #718 (roadmap part 3c): the comic hit star — a small cartoon
 ## "pow" burst pops at the figure the moment damage lands. Rate-
@@ -358,31 +360,25 @@ func set_display_name(value: String) -> void:
 		label.text = value
 
 
-## Issue #170: toggle the energy shield (and its visual bubble).
-## The bubble's box is per-side heritage (Player vs Npc geometry) —
-## `_shield_offsets()` keeps both looks without duplicating the toggle.
-func set_shielded(value: bool) -> void:
+## Issue #170: toggle the energy shield (and its visual dome).
+## Issue #611 heritage: both sides share ONE body and ONE bubble now.
+## Issue #769: the dome is the code-drawn ShieldBubble, tinted with the
+## figure's team color. `blocked` marks the shield being consumed BY A
+## BLOCKED ATTACK (take_damage) — the dome then plays its break pop;
+## the quiet clear (the team's fresh turn) just sinks it away.
+func set_shielded(value: bool, blocked := false) -> void:
 	shielded = value
-	if shielded and _shield_rect == null:
-		_shield_rect = ColorRect.new()
-		_shield_rect.name = "Shield"
-		_shield_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var box := _shield_offsets()
-		_shield_rect.offset_left = box.x
-		_shield_rect.offset_top = box.y
-		_shield_rect.offset_right = box.z
-		_shield_rect.offset_bottom = box.w
-		_shield_rect.color = Color(0.25, 0.4, 0.95, 0.35)
-		add_child(_shield_rect)
-	if _shield_rect != null:
-		_shield_rect.visible = shielded
-
-
-## Issue #611: the Shield bubble's box (left, top, right, bottom) — the
-## player-side geometry by default; Npc keeps its own heritage box.
-func _shield_offsets() -> Vector4:
-	return Vector4(-BAR_WIDTH / 2.0 - 4.0, -BAR_HEIGHT - 40.0,
-			BAR_WIDTH / 2.0 + 4.0, BAR_HEIGHT + 16.0)
+	if shielded:
+		if _shield_bubble == null or not is_instance_valid(_shield_bubble):
+			_shield_bubble = ShieldBubble.raise(self)
+		return
+	var bubble := _shield_bubble
+	_shield_bubble = null
+	if bubble != null and is_instance_valid(bubble):
+		if blocked:
+			bubble.pop_break()
+		else:
+			bubble.dismiss()
 
 
 ## Issue #364: first aid kits heal figures exactly like always — same
@@ -407,7 +403,7 @@ func take_damage(amount: int, attacker: Node2D = null) -> void:
 	# Issue #255 rework: the shield blocks ONE attack — blocking consumes
 	# it (no player/NPC difference).
 	if shielded:
-		set_shielded(false)
+		set_shielded(false, true)
 		# Issue #252: action-log line — the shield absorbed the hit.
 		DebugInfo.log("%s's shield blocked %d damage" % [display_name, amount])
 		return
