@@ -121,6 +121,10 @@ var _hero_is_human := true
 ## already gone: the first ends the game instead of wedging it.
 var _saw_enemy_team := false
 var _enemy_team_wiped := false
+## Issue #761: true while a LAN CLIENT is in its level but still
+## waiting for the host's world broadcast (spawn layout + turn order)
+## — the local roll is suppressed until it lands.
+var _lan_awaiting_world := false
 ## Issue #343: per-team member rotation — the member that acted a team's
 ## last turn is remembered (team id -> figure) so the team's NEXT turn
 ## begins with the NEXT member, never the same figure twice in a row.
@@ -208,6 +212,10 @@ func _process(delta: float) -> void:
 	if level != _level:
 		_level = level
 		_on_level_changed()
+	# Issue #761: a LAN client waiting for the host's world broadcast
+	# (spawn layout + turn order) applies it the moment it lands.
+	if _lan_awaiting_world and not LanSession.match_world.is_empty():
+		_lan_apply_world()
 	# Issue #85: stall watchdogs run even while switching / before the
 	# first turn, so a lost tween or timer can never freeze the game.
 	_process_watchdog(delta)
@@ -385,6 +393,11 @@ func _live_projectiles() -> int:
 func _on_level_changed() -> void:
 	if _level == null:
 		# Back in a menu: drop the HUD and the state.
+		# Issue #761: leaving the level also drops the LAN match-flow
+		# state (a fresh level re-arms the client wait; the host's
+		# published acting team must not leak into the next one).
+		_lan_awaiting_world = false
+		LanSession.act_team = ""
 		if _layer != null:
 			_layer.queue_free()
 			_layer = null
@@ -450,8 +463,34 @@ func team_id_of(member: Node) -> String:
 ## Issue #521 rework: the HERO team id counts as human-played while
 ## _hero_is_human says so (see there) — with every team played by the
 ## computer the whole match is AI vs AI and nobody receives input.
+## Issue #761: in a synchronized LAN match the question is WHO drives
+## the team — exactly the peer the host ASSIGNED to it. Input exists
+## only on that machine: the host cannot play a team assigned to a
+## connected player, and a client drives only its own teams (the
+## hot-seat semantics above keep serving the offline game untouched).
 func is_player_team(id: String) -> bool:
+	if LanSession.in_match:
+		var index := 0 if id == TEAM_PLAYER else _lan_team_index(id)
+		if index < 0:
+			return false
+		return LanSession.team_peer(index) == LanSession.my_peer_id()
 	return (id == TEAM_PLAYER and _hero_is_human) or _human_teams.has(id)
+
+## Issue #761: the configured team index of a LAN team id — the hero
+## team is index 0; an enemy-color id resolves through GameConfig's
+## team colors (mirrored on every machine by the match broadcasts).
+## Returns -1 when the team is unknown here.
+func _lan_team_index(team_id: String) -> int:
+	if team_id == TEAM_PLAYER:
+		return 0
+	for color in _color_to_id:
+		if str(_color_to_id[color]) == team_id:
+			for i in GameConfig.teams.size():
+				var team_color = GameConfig.teams[i].get("color")
+				if team_color is Color \
+						and (team_color as Color).is_equal_approx(color):
+					return i
+	return -1
 
 
 ## Issue #521: alive figures of one team id, in stable scene order —
@@ -589,8 +628,25 @@ func _start_round() -> void:
 	# Issue #305: fresh budgets — every team starts the round with 5 uses
 	# of each weapon and each tool (the spear is infinite).
 	WeaponInventory.reset_uses()
-	# Visual random generator: the banner flickers between team colors,
-	# then settles on a random team — that team moves first.
+	# Issue #761: a synchronized LAN match — the HOST owns the spawn
+	# layout and the turn order: it publishes the world once its own
+	# level is staged (the clients align with the broadcast instead of
+	# rolling their own), while a CLIENT waits for that broadcast
+	# before rolling (its own shuffle is never used).
+	if LanSession.in_match and LanSession.is_host:
+		LanSession.act_team = ""
+		LanSession.push_world(_turn_order, _lan_spawn_layout())
+	elif LanSession.in_match and not LanSession.is_host:
+		_lan_awaiting_world = true
+		return
+	_start_roll()
+
+
+## The visual first-team roll (issue #65): the banner flickers between
+## team colors, then settles on a random team — that team moves first.
+## Issue #761: split out of _start_round so the LAN client runs the
+## SAME flicker with the HOST's order once the world broadcast lands.
+func _start_roll() -> void:
 	# Kill any leftover roll tween before starting a new one (issue #85).
 	if _roll_tween != null and _roll_tween.is_valid():
 		_roll_tween.kill()
@@ -620,6 +676,12 @@ func _show_roll(team: String) -> void:
 
 func _process_watchdog(delta: float) -> void:
 	if _level == null or game_over:
+		return
+	# Issue #761: a LAN client still waiting for the host's world must
+	# not be "recovered" into its own local order — the wait is the
+	# correct state until the broadcast arrives (or the connection
+	# fails, which ends the match through the connection-lost path).
+	if _lan_awaiting_world:
 		return
 	# HARD recovery: if no team is active and we are not passing a shot,
 	# the first-team roll has stalled — force-clear everything and start
@@ -658,6 +720,16 @@ func _finish_roll() -> void:
 	# State-based guard: once a team is active the roll is done; guards can
 	# the roll is done; the flag itself must never block recovery.
 	if active_team != "" or _level == null or game_over:
+		return
+	# Issue #761: a LAN client must not settle the roll on its OWN order
+	# — wait for the host's world (retried until it lands; the watchdog
+	# leaves this wait alone on purpose). If the world is already here,
+	# applying it runs the roll with the host's order.
+	if _lan_awaiting_world:
+		if LanSession.match_world.is_empty():
+			get_tree().create_timer(0.1).timeout.connect(_finish_roll)
+		else:
+			_lan_apply_world()
 		return
 
 	# Если нашли меньше 2 команд, значит сцена еще не прогрузилась (боты не добавились в дерево)
@@ -802,10 +874,30 @@ func _begin_turn(team: String) -> void:
 	# issue #506 run: "argument 1 (previously freed)").
 	if active_member != null and is_instance_valid(active_member):
 		BotController.notify_own_turn_started(active_member)
+	# Issue #761: the host is the match authority — publish whose turn
+	# it is (the shot relay validates against this) and the whole turn
+	# state (acting member, counters, the figure snapshot) so every
+	# client aligns with the same turn.
+	if LanSession.in_match and LanSession.is_host:
+		LanSession.act_team = team
+		LanSession.push_turn_state({
+			"team": team,
+			"member": int(active_member.get("lan_id")) \
+					if active_member != null else 0,
+			"turn": _turn_number,
+			"round": _round,
+			"snap": _lan_figure_snapshot(),
+		})
 
 
 func _end_turn(from_serial: int = -1) -> void:
 	if _level == null or game_over or active_team == "":
+		return
+	# Issue #761: in a synchronized LAN match the HOST alone advances
+	# the turns — the clients follow the host's turn broadcasts and
+	# align with them (their own advancement paths are all gated here
+	# or below).
+	if LanSession.in_match and not LanSession.is_host:
 		return
 	# A stale post-shot timer must not cut a fresh turn short (issue #85).
 	if from_serial != -1 and from_serial != _shot_serial:
@@ -891,6 +983,11 @@ func _team_color_name(team: String) -> String:
 
 
 func _check_win() -> void:
+	# Issue #761: in a synchronized LAN match the clients take the
+	# outcome from the HOST's match-over broadcast — their local view
+	# of the field is an approximation and must never end the match.
+	if LanSession.in_match and not LanSession.is_host:
+		return
 	# Issue #617: the <2 guard means "enemies not staged YET" — except
 	# when an enemy side was already seen alive and has since died (the
 	# _enemy_team_wiped endgame path): then the match must end.
@@ -952,6 +1049,191 @@ func _check_win() -> void:
 				and get_tree().current_scene == _level:
 		_win_celebrated = true
 		_celebrate_win(alive_teams[0])
+	# Issue #761: the host owns the OUTCOME too — the clients stop on
+	# the host's match-over broadcast, never on their local (possibly
+	# divergent) view of the field.
+	if game_over and LanSession.in_match and LanSession.is_host:
+		LanSession.push_match_over(alive_teams[0] \
+				if alive_teams.size() == 1 else "")
+
+
+# ------------------------------------------------- LAN match (#761) --
+
+## Issue #761: the CLIENT-side apply of the host's turn broadcast —
+## align the active team/member with the host, then take the
+## authoritative figure snapshot (hp + positions). Called by
+## LanSession._sync_turn (only ever on a client).
+func lan_apply_turn(payload: Dictionary) -> void:
+	if _level == null or game_over:
+		return
+	if not (LanSession.in_match and not LanSession.is_host):
+		return
+	# A turn broadcast implies the world is live — a client still
+	# waiting for the world sync aligns right here instead.
+	if _lan_awaiting_world:
+		if not LanSession.match_world.is_empty():
+			_lan_apply_world()
+		else:
+			return
+	var team := str(payload.get("team", ""))
+	if team.is_empty():
+		return
+	_lan_apply_snapshot(payload.get("snap", {}))
+	var member: Node = _lan_figure_by_id(int(payload.get("member", 0)))
+	if active_team == team and (member == null or active_member == member):
+		_update_label()
+		return
+	# Align with the host: abort any local transition and begin the
+	# host's turn with the host's acting member.
+	_switching = false
+	_switch_wait = 0.0
+	_begin_turn(team)
+	if member != null and active_member != member:
+		active_member = member
+		# Exactly ONE figure may answer the keys — hand it control the
+		# same way _begin_turn does for its own pick (only meaningful
+		# when this machine drives the team; remote teams stay passive).
+		if is_player_team(team) and member.has_method("set_controlled"):
+			for figure in _alive("player_team") + _alive("enemy_team"):
+				if figure != null and figure != member \
+						and figure.has_method("set_controlled") \
+						and figure.get("controlled") == true:
+					figure.set_controlled(false)
+			member.set_controlled(true)
+	# The host's counters are the authoritative ones.
+	_turn_number = maxi(_turn_number, int(payload.get("turn", _turn_number)))
+	_round = maxi(_round, int(payload.get("round", _round)))
+	_update_label()
+
+## Issue #761: the CLIENT-side apply of the host's world broadcast —
+# snap every figure to the host's spawn spots, replace the local turn
+## order with the host's, then run the same visual first-team roll.
+func _lan_apply_world() -> void:
+	if not _lan_awaiting_world:
+		return
+	_lan_awaiting_world = false
+	var world: Dictionary = LanSession.match_world
+	var spawns: Dictionary = world.get("spawns", {})
+	for key in spawns:
+		var figure: Node = _lan_figure_by_id(int(str(key)))
+		if figure != null and is_instance_valid(figure) and figure is Node2D:
+			var spot = spawns[key]
+			if spot is Vector2:
+				(figure as Node2D).global_position = spot
+				if figure is CharacterBody2D:
+					(figure as CharacterBody2D).velocity = Vector2.ZERO
+	var order: Array[String] = []
+	for id in world.get("order", []):
+		order.append(str(id))
+	if not order.is_empty():
+		_turn_order = order
+		_turn_index = 0
+	_start_roll()
+
+## Issue #761: the host's resolved spawn layout — {lan_id: Vector2}
+## of every staged figure (published with the turn order once the
+## host's level is up, so every machine plays the SAME field).
+func _lan_spawn_layout() -> Dictionary:
+	var spawns := {}
+	for group in ["player_team", "enemy_team"]:
+		for figure in get_tree().get_nodes_in_group(group):
+			if is_instance_valid(figure) and figure is Node2D:
+				spawns[str(int(figure.get("lan_id")))] = \
+					(figure as Node2D).global_position
+	return spawns
+
+## Issue #761: the authoritative figure snapshot the host attaches to
+## every turn broadcast — {lan_id: [x, y, hp]} of the alive figures;
+## applying it bounds the clients' local drift to one turn.
+func _lan_figure_snapshot() -> Dictionary:
+	var snap := {}
+	for figure in _alive("player_team") + _alive("enemy_team"):
+		if figure is Node2D:
+			snap[str(int(figure.get("lan_id")))] = [
+				(figure as Node2D).global_position.x,
+				(figure as Node2D).global_position.y,
+				int(figure.get("health")),
+			]
+	return snap
+
+## Issue #761: apply the host's figure snapshot — positions snap, and
+## hp differences travel through the figure's own damage/heal paths
+## so bars, popups and deaths behave exactly as they do offline.
+func _lan_apply_snapshot(snap: Dictionary) -> void:
+	for key in snap:
+		var figure: Node = _lan_figure_by_id(int(str(key)))
+		if figure == null or not is_instance_valid(figure) \
+				or not (figure is Node2D):
+			continue
+		var entry: Array = snap[key]
+		if entry.size() >= 2:
+			(figure as Node2D).global_position = Vector2(
+				float(entry[0]), float(entry[1]))
+			if figure is CharacterBody2D:
+				(figure as CharacterBody2D).velocity = Vector2.ZERO
+		if entry.size() >= 3 and figure.has_method("take_damage"):
+			var hp := int(entry[2])
+			var current = figure.get("health")
+			if current != null:
+				if int(current) > hp and figure.has_method("take_damage"):
+					figure.call("take_damage", int(current) - hp)
+				elif int(current) < hp and figure.has_method("heal"):
+					figure.call("heal", hp - int(current))
+
+## Issue #761: the figure with the given LAN id (figures enter the
+## tree in the same order on every machine — see Character.lan_id).
+func _lan_figure_by_id(id: int) -> Node:
+	if id <= 0:
+		return null
+	for group in ["player_team", "enemy_team"]:
+		for figure in get_tree().get_nodes_in_group(group):
+			if is_instance_valid(figure) \
+					and int(figure.get("lan_id")) == id:
+				return figure
+	return null
+
+## Issue #761: the host's match outcome — the client ends its match
+## with the host's verdict (banner + spectate state, exactly like the
+## local win check's tail; no auto-advance anywhere, issue #701).
+func lan_match_over(winner: String) -> void:
+	if _level == null or game_over:
+		return
+	game_over = true
+	_lan_awaiting_world = false
+	active_team = ""
+	active_member = null
+	if _label != null:
+		if winner.is_empty():
+			_label.text = "DRAW!"
+			_label.add_theme_color_override("font_color",
+					Color(0.8, 0.8, 0.8, 1.0))
+		else:
+			_label.text = "%s WINS!" % _team_name(winner)
+			_label.add_theme_color_override("font_color",
+					_team_color(winner))
+	if _hint_label != null:
+		_hint_label.text = HINT_SPECTATE
+	_update_controls_visibility()
+
+## Issue #761: the host left MID-MATCH — the match cannot continue
+## without the authority; end it in place with a clear banner (the
+## standard in-game menu remains the way out, issue #701).
+func _on_lan_connection_lost(reason: String) -> void:
+	if not LanSession.lost_during_match:
+		return
+	if _level == null or game_over:
+		return
+	game_over = true
+	_lan_awaiting_world = false
+	active_team = ""
+	active_member = null
+	if _label != null:
+		_label.text = "CONNECTION LOST"
+		_label.add_theme_color_override("font_color",
+				Color(0.9, 0.3, 0.2, 1.0))
+	if _hint_label != null:
+		_hint_label.text = "%s — ESC for the menu." % reason
+	_update_controls_visibility()
 
 
 ## Issue #614: the finish sequence that replaced the Finish trigger
@@ -1094,6 +1376,9 @@ func _ready() -> void:
 	# the time this later autoload comes alive, so the hint visibility
 	# can follow the menu from the first frame on.
 	InGameMenu.menu_open_changed.connect(_on_menu_open_changed)
+	# Issue #761: losing the host MID-MATCH ends this machine's match —
+	# the host owned the turn flow, so the local game cannot continue.
+	LanSession.connection_lost.connect(_on_lan_connection_lost)
 
 
 ## Issue #392: opening the in-game menu hides the hint elements (the

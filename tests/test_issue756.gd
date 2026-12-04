@@ -3,8 +3,10 @@ extends Node
 ## connected players in sync with the host — the host's match
 ## parameters (turn time, night regime, spawn regime) ride the setup
 ## broadcast and the client's read-only form fields mirror them, and
-## the host's START announces the match start so the client keeps a
-## clear notice instead of a silent dump to the main menu.
+## the host's START hands the match over instead of dumping the
+## clients (the interim #760 notice was REPLACED by issue #761's real
+## hand-off: the connection stays open and the clients enter the
+## same match — its regression gate is tests/test_issue761.tscn).
 ##
 ## Run headless: godot --headless res://tests/test_issue756.tscn
 ## Exit code 0 = pass; the printed 756 verdicts are authoritative.
@@ -87,12 +89,21 @@ class Driver extends Node:
 			failures.append("night regime not in the broadcast payload: %s" % str(params))
 		if int(params.get("spawn_regime", -1)) != SpawnRegime.REGIME_DESIGNER:
 			failures.append("spawn regime not in the broadcast payload: %s" % str(params))
-		# The host's start notice is a safe no-op without clients.
-		LanSession.notify_match_started()
+		# Issue #761: the start hands the match over — the connection
+		# must SURVIVE it (no clients are connected here; the client
+		# side is test_issue761's scope).
+		GameConfig.spawn_regime = SpawnRegime.REGIME_DESIGNER
+		LanSession.begin_match("res://scenes/levels/Level1.tscn")
+		if not LanSession.in_match:
+			failures.append("begin_match did not enter the match state")
+		if not LanSession.active:
+			failures.append("begin_match closed the connection")
 		menu.queue_free()
 		LanSession.shutdown()
 		if LanSession.setup_params.size() != 0:
 			failures.append("shutdown did not reset the broadcast payload")
+		if LanSession.in_match:
+			failures.append("shutdown did not reset the match state")
 		return _verdict("host-params", failures)
 
 
@@ -144,29 +155,33 @@ class Driver extends Node:
 		return _verdict("client-mirror", failures)
 
 
-	## The host's start notice keeps the client IN the lobby with a
-	## visible notice, and the connection loss that follows must NOT
-	## dump the player to the main menu.
+	## The host's START hands the match over (issue #761 replaced the
+	## interim #760 notice): the client-side apply marks the session
+	## in-match with match_started fired (the lobby menu changes the
+	## scene on it), and a later disconnect says the host LEFT the
+	## match — never a silent dump.
 	func _phase_match_start_notice() -> bool:
 		var failures: Array[String] = []
 		LanSession.active = true
 		LanSession.is_host = false
 		LanSession.team_peers = {0: LanSession.my_peer_id()}
-		var menu = load("res://scenes/menus/LevelConfigMenu.tscn").instantiate()
-		get_tree().root.add_child.call_deferred(menu)
+		var got_started: Array[bool] = []
+		LanSession.match_started.connect(
+			func() -> void: got_started.append(true))
+		# The host's hand-off (delivered straight to the client-side
+		# handler, as the wire would).
+		LanSession._sync_match_start(GameConfig.teams.duplicate(true),
+			{0: 1}, {"turn_time": 33.0, "night_regime": true,
+				"spawn_regime": SpawnRegime.REGIME_DESIGNER},
+			"res://scenes/levels/Level1.tscn", "")
 		await get_tree().process_frame
-		await get_tree().process_frame
-		await get_tree().process_frame
-		var scene_before := get_tree().current_scene
-		# The host's start notice (delivered straight to the
-		# client-side handler, as the wire would).
-		LanSession._notify_match_started()
-		await get_tree().process_frame
-		if not menu._lan_match_started:
-			failures.append("match-start notice not registered by the menu")
-		if not menu._status_label.visible:
-			failures.append("match-start notice label not visible")
-		# The connection then drops because the host started the match.
+		if got_started.is_empty():
+			failures.append("match hand-off not registered by the client")
+		if not LanSession.in_match:
+			failures.append("client not in the match after the hand-off")
+		if not LanSession.host_started:
+			failures.append("hand-off flag not set")
+		# The connection then drops because the host left mid-match.
 		# (GDScript lambdas capture by value — the reason lands in an
 		# array so the test can read it back.)
 		var reasons: Array[String] = []
@@ -175,13 +190,10 @@ class Driver extends Node:
 		await get_tree().process_frame
 		await get_tree().process_frame
 		var reason := reasons[0] if reasons.size() > 0 else ""
-		if not reason.contains("started"):
-			failures.append("disconnect reason does not say the match started: %s" % reason)
+		if not reason.contains("left the match"):
+			failures.append("disconnect reason does not say the host left the match: %s" % reason)
 		if LanSession.active:
 			failures.append("session still alive after the host left")
-		if get_tree().current_scene != scene_before:
-			failures.append("client dumped out of the lobby on match start")
-		menu.queue_free()
 		return _verdict("match-start-notice", failures)
 
 

@@ -66,7 +66,10 @@ func _ready() -> void:
 	# the designer regime is their default (the editor's JSON spawn
 	# points already staged the figures); the random regimes scatter
 	# them over the generated terrain like in any stock level.
-	SpawnRegime.apply(self)
+	# Issue #761: a LAN CLIENT never resolves its own layout — the
+	# host's world broadcast carries the authoritative spawn spots.
+	if not (LanSession.in_match and not LanSession.is_host):
+		SpawnRegime.apply(self)
 
 
 ## The figure plan, in GameConfig.apply order: the hero + teammates

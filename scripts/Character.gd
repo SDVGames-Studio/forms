@@ -77,6 +77,18 @@ var _msec_last_hit_star := -1000000
 ## slewed by the AI on the computer side, set by the policy on the RL side.
 var view_angle := 0.0
 
+## Issue #761: this figure's stable identity across the LAN peers —
+## assigned in tree-enter order. Both machines stage the same level
+## the same way (the match broadcasts pin the team set and the spawn
+## layout), so the sequence matches and the LAN sync addresses
+## figures by this id over the wire.
+var lan_id := 0
+
+## Issue #761: the LAN id source — one shared counter, so every
+## figure ever staged in this process (levels, extras spawned by the
+## menu counts) gets a unique id.
+static var _lan_next_id := 0
+
 ## Issue #277: the gravity unit vector the last physics frame used — the
 ## frame the aim/view lives in (see aim_dir). DOWN until the first tick
 ## (the legacy default).
@@ -184,6 +196,10 @@ func reanchor_gravity_frame() -> void:
 func _enter_tree() -> void:
 	floor_max_angle = Stats.FLOOR_MAX_ANGLE
 	floor_snap_length = Stats.FLOOR_SNAP_LENGTH
+	# Issue #761: hand out the wire identity at tree-enter — the same
+	# instancing order on every peer (see lan_id).
+	_lan_next_id += 1
+	lan_id = _lan_next_id
 
 
 ## Issue #611: the shared figure tick — the gravity frame refresh, the
@@ -616,5 +632,10 @@ func fire(power := 1.0) -> bool:
 	var weapon := get_node_or_null("Weapon")
 	if weapon == null or not weapon.has_method("_fire"):
 		return false
+	# Issue #761: in a synchronized LAN match the locally-driven
+	# figure's shot is REPLICATED — the pre-fire pose travels with it
+	# so every machine re-simulates the same shot (see LanSession's
+	# note_local_fire; remote applies skip this through is_local_driver).
+	LanSession.note_local_fire(self, power, weapon)
 	weapon._fire(power)
 	return true

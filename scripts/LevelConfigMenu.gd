@@ -63,11 +63,11 @@ extends Control
 ## connected players by nickname. A connected player may edit
 ## (name, color, members) exactly the teams the host assigned to
 ## them — the edit travels to the host and comes back inside the
-## next broadcast. When the host STARTS, the connected players get
-## a clear "the host started the match" notice (issue #756) instead
-## of a silent dump to the main menu; the match itself still runs
-## on the host device (the synchronized shared match over the wire
-## is issue #761).
+## next broadcast. When the host STARTS, the hand-off is real
+## (issue #761): the connection stays open, every connected player
+## ENTERS the same match, and exactly the peer assigned to a team
+## drives it (TurnController gates the local input; the host
+## broadcasts the turn flow and the acting peers' shots).
 
 ## Issue #394 rework v4 (owner 2026-11-28): the member grids pick the
 ## level's OWN per-team member count ("level_members"), fully
@@ -393,16 +393,13 @@ func _on_level_filter_changed(_text: String) -> void:
 
 
 func _on_start_pressed() -> void:
-	if _lan:
-		# Issue #756 (sub-issue #760): announce the match start BEFORE
-		# the connection closes — the connected players keep a clear
-		# notice instead of a silent dump to the main menu. (The
-		# synchronized shared match over the wire is sub-issue #761.)
-		LanSession.notify_match_started()
-		LanSession.shutdown()
 	# Issue #643: the spectate duels have nothing to configure — START
 	# runs them directly, exactly like the old levels-menu buttons.
 	if _level_choice.get("spectate", false):
+		if _lan:
+			# Issue #761: the hand-off rides the spectate start too — the
+			# connected players enter the same duel.
+			LanSession.begin_match(GameConfig.level_path)
 		MusicManager.play_for_level(GameConfig.level_path)
 		get_tree().change_scene_to_file(GameConfig.level_path)
 		return
@@ -412,6 +409,14 @@ func _on_start_pressed() -> void:
 	# persists untouched, and the live set the level plays wears the
 	# resolved names (roster first, "mateK" extras past the roster end).
 	_prepare_level_sets()
+	if _lan:
+		# Issue #761: the REAL hand-off — the host's start pushes the
+		# resolved match to every connected player and keeps the
+		# connection OPEN: the clients enter the same level (their
+		# match_started handler), and the match then flows over the wire
+		# (turn state + snapshots from this host, shot relays from the
+		# acting peers). This replaces the interim #760 notice+shutdown.
+		LanSession.begin_match(GameConfig.level_path)
 	# Issue #463: the picked level's endless background music starts with
 	# the level and survives the scene change (autoload).
 	MusicManager.play_for_level(GameConfig.level_path)
@@ -709,13 +714,23 @@ func _on_lan_connection_lost(_reason: String) -> void:
 	get_tree().change_scene_to_file("res://scenes/Main.tscn")
 
 
-## Issue #756 (sub-issue #760): the host started the match — show
-## the notice and stay; the connection is about to close on purpose.
+## Issue #761: the host handed the match over — this client ENTERS
+## the same level the host runs (the broadcast already filled
+## GameConfig; the connection stays open for the match sync). A
+## custom level this device does not have is the one failure: say so
+## and keep the lobby (Back is the way out).
 func _on_lan_match_started() -> void:
 	_lan_match_started = true
 	_rename_team_index = -1
-	_status_label.visible = true
-	_rebuild_team_rows()
+	var stem := GameConfig.custom_level_name
+	if not stem.is_empty() and not FileAccess.file_exists(
+				"user://levels/%s.json" % stem):
+		_status_label.visible = true
+		_status_label.text = "The host started a custom level this device does not have."
+		LanSession.shutdown()
+		return
+	MusicManager.play_for_level(GameConfig.level_path)
+	get_tree().change_scene_to_file(LanSession.match_level_path)
 
 
 ## Issue #537 rework v2: the team's little grid table — tiered by the
