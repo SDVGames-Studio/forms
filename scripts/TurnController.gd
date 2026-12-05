@@ -638,6 +638,17 @@ func _start_round() -> void:
 		LanSession.push_world(_turn_order, _lan_spawn_layout())
 	elif LanSession.in_match and not LanSession.is_host:
 		_lan_awaiting_world = true
+		# Issue #777: a LATE client — one whose lobby menu opened only
+		# after the host's START (the match_started signal was lost to
+		# the race, see LevelConfigMenu's catch-up) — enters the
+		# level with the match already running: the world AND the
+		# current turn state are already buffered in LanSession. Apply
+		# them right here, ONCE at staging, so the client aligns with
+		# the host's live turn instead of sitting in its own first-team
+		# roll until the host's next turn boundary. A client that staged
+		# on time (empty buffer) keeps the live RPC path.
+		if not LanSession.match_turn.is_empty():
+			lan_apply_turn(LanSession.match_turn)
 		return
 	_start_roll()
 
