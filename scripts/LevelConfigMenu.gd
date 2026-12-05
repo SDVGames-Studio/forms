@@ -294,6 +294,15 @@ func _ready() -> void:
 			_add_team_button.disabled = true
 			_start_button.visible = false
 			_apply_remote_setup()
+			# Issue #777: the host's START may have raced this menu's
+			# opening (the hand-off RPC landed while the LanMenu →
+			# LevelConfigMenu scene change was still in flight — the
+			# match_started signal fired with nobody listening). The
+			# signal is gone, but the state is not: host_started already
+			# says the match began. Catch up right here instead of sitting
+			# in a lobby for a match that is already running.
+			if LanSession.host_started:
+				_on_lan_match_started()
 		else:
 			# Take the connected players into the lobby right away.
 			LanSession.push_setup(_level_choice)
@@ -720,6 +729,11 @@ func _on_lan_connection_lost(_reason: String) -> void:
 ## custom level this device does not have is the one failure: say so
 ## and keep the lobby (Back is the way out).
 func _on_lan_match_started() -> void:
+	# Issue #777: the catch-up in _ready and the live signal must never
+	# run the hand-off twice — a second change_scene_to_file would
+	# restart the level load on a client that already entered it.
+	if _lan_match_started:
+		return
 	_lan_match_started = true
 	_rename_team_index = -1
 	var stem := GameConfig.custom_level_name

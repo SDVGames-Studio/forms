@@ -74,6 +74,15 @@ var match_level_path := ""
 ## spawns: {lan_id: Vector2}} — broadcast once the host's level is
 ## staged; a client buffers it here until its own level is up.
 var match_world := {}
+## Issue #777: the host's LAST turn broadcast — {team, member, snap}.
+## A client whose lobby menu opened AFTER the host's START (the
+## match_started signal was lost to the race — see LevelConfigMenu's
+## catch-up) enters the level late; the turn broadcasts that flew by
+## while it had no level are otherwise gone, and it would sit in its
+## own first-team roll until the host's NEXT turn boundary. The last
+## payload is kept here so the late client aligns the moment its
+## level stages.
+var match_turn := {}
 ## Issue #761: the team id whose turn it is, published by the host's
 ## TurnController so the shot relay can reject out-of-turn shots.
 var act_team := ""
@@ -112,6 +121,7 @@ func host_game(port: int, nick: String) -> bool:
 	in_match = false
 	match_level_path = ""
 	match_world = {}
+	match_turn = {}
 	act_team = ""
 	lost_during_match = false
 	_setup_open = false
@@ -135,6 +145,7 @@ func join_game(address: String, port: int, nick: String) -> bool:
 	in_match = false
 	match_level_path = ""
 	match_world = {}
+	match_turn = {}
 	act_team = ""
 	lost_during_match = false
 	_setup_open = false
@@ -158,6 +169,7 @@ func shutdown() -> void:
 	in_match = false
 	match_level_path = ""
 	match_world = {}
+	match_turn = {}
 	act_team = ""
 	lost_during_match = false
 	_setup_open = false
@@ -296,6 +308,7 @@ func begin_match(level_path: String) -> void:
 	match_level_path = level_path
 	act_team = ""
 	match_world = {}
+	match_turn = {}
 	_sync_match_start.rpc(GameConfig.teams.duplicate(true),
 		team_peers.duplicate(true),
 		{
@@ -478,6 +491,7 @@ func _sync_match_start(teams: Array, peers: Dictionary, params: Dictionary,
 	match_level_path = level_path
 	act_team = ""
 	match_world = {}
+	match_turn = {}
 	host_started = true
 	match_started.emit()
 
@@ -497,6 +511,10 @@ func _sync_world(world: Dictionary) -> void:
 func _sync_turn(payload: Dictionary) -> void:
 	if is_host:
 		return
+	# Issue #777: keep the last turn state for a client whose level is
+	# not up yet (the late hand-off race) — TurnController applies it
+	# once the level stages.
+	match_turn = payload.duplicate(true)
 	TurnController.lan_apply_turn(payload)
 
 ## Issue #761: the host's match outcome ("" = draw) — the client's
