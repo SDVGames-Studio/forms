@@ -498,6 +498,13 @@ static func _sanitize_teams(raw: Array) -> Array:
 			"level_members": clampi(int(team.get(LEVEL_MEMBERS_KEY, 0)),
 					0, MAX_LEVEL_TEAM_MEMBERS),
 		})
+	# Issue #777 hardening: a stored set with a SINGLE team cannot field
+	# a match (the level setup's own remove-team floor is two) — with no
+	# second team the staged enemy side has nothing to be dealt onto and
+	# _apply_extra_team would run out of bounds at the level's start. Pad
+	# the set back to a playable two-team minimum.
+	if out.size() == 1:
+		out.append(default_teams()[1])
 	return out.slice(0, MAX_TEAMS) if not out.is_empty() else default_teams()
 
 
@@ -1413,6 +1420,12 @@ static var menu_team_sizes := false
 
 
 static func _apply_extra_team(level: Node, npc: Node, team_index: int) -> Node:
+	# Issue #777 hardening: the deal indexes the CONFIGURED teams — an
+	# out-of-range index (a hand-edited or legacy set that still reaches
+	# the deal) must never crash the level's start: the figure simply
+	# keeps its authored staging.
+	if team_index < 0 or team_index >= teams.size():
+		return npc
 	var team: Dictionary = teams[team_index]
 	var member_names: Array = team["names"]
 	var member_index := int(_dealt_counts.get(team_index, 0))

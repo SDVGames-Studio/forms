@@ -28,6 +28,7 @@ TouchControls="*res://scripts/TouchControls.gd"
 TurnController="*res://scripts/TurnController.gd"
 MusicManager="*res://scripts/MusicManager.gd"
 TrainingBoot="*res://scripts/TrainingBoot.gd"
+StartDiag="*res://scripts/StartDiag.gd"
 
 [internationalization]
 
