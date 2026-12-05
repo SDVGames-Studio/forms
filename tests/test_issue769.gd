@@ -8,6 +8,12 @@ extends Node
 ##      shape as the character"): the shield copies the figure's
 ##      team_shape silhouette — a triangle figure wears a triangular
 ##      shield; an unknown shape falls back to the circle dome;
+##   1c. THE REWORK 2 (owner 2026-12-05: "the shield should fit the
+##      character's shape and have the same orientation — connected
+##      to the character's orientation"): the shield MIRRORS the body
+##      visual's rotation every frame (the gravity-aligned base plus
+##      the walk tilt — the exact orientation the rendered body has),
+##      re-resolving the visual when it hides (a team-shape swap);
 ##   2. THE BLOCK: a blocked attack still lands no damage (#255 rule)
 ##      and POPS the shield's break animation, which frees itself;
 ##   3. THE QUIET CLEAR: the end-of-turn clear sinks the shield away
@@ -129,6 +135,45 @@ func _ready() -> void:
 			"an unknown team_shape must fall back to the circle dome")
 	buddy.set_shielded(false)
 	buddy.queue_free()
+
+	# --- 1c) The rework 2: the shield follows the figure's orientation
+	# A bare Node2D figure with a plain body visual (the same body-child
+	# rule Player._attach_animator uses) — no physics fight over the
+	# rotation, so the mirroring itself is what is under test.
+	var figure := Node2D.new()
+	add_child(figure)
+	var body := ColorRect.new()
+	body.name = "Body"
+	body.size = Vector2(48, 48)
+	body.position = Vector2(-24, -24)
+	figure.add_child(body)
+	var orb: ShieldBubble = ShieldBubble.raise(figure)
+	_check(orb.get_parent() == figure,
+		"raise() must parent the shield to the figure")
+	# The shield leans WITH the body: mirror its rotation every frame.
+	# (process_frame fires BEFORE the node's _process, so two frames
+	# guarantee the mirror has actually run.)
+	body.rotation = 0.7
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(is_equal_approx(orb.rotation, 0.7),
+		"the shield must mirror the body visual's rotation")
+	body.rotation = -1.2
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(is_equal_approx(orb.rotation, -1.2),
+		"the shield must keep tracking the body visual's rotation")
+	# A hidden body visual (a team-shape swap mid-shield) must not steer
+	# the shield — it re-resolves its visual instead of tracking a node
+	# that is no longer rendered.
+	body.visible = false
+	body.rotation = 2.5
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(is_instance_valid(orb)
+			and not is_equal_approx(orb.rotation, 2.5),
+		"a hidden body visual must not steer the shield's rotation")
+	figure.queue_free()
 
 	# --- 4) The inventory glyph ---------------------------------------
 	var blue := Color(0.25, 0.4, 0.95, 1)

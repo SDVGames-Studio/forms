@@ -10,13 +10,22 @@ extends Node2D
 ## assets — in the same flat-fill cartoon language as TeleportFx
 ## (#768) and CartoonBlast (#718): a bold dark rim, a team-tinted
 ## field, a white gloss arc and sparkles riding inside the silhouette.
+## Owner rework 2 (2026-12-05): "the shield should fit the character's
+## shape and have the same orientation. Shield's orientation should
+## be connected to the character's orientation" — the shield now
+## MIRRORS the body visual's rotation every frame (FigurePose's
+## gravity-aligned base plus the animator's walk tilt — the exact
+## orientation the rendered body has), so a figure leaning on a slope
+## or walking the rim of a radial arena wears a shield leaning WITH
+## it, never a world-aligned silhouette crossing the body.
 ## The shield BREATHES while it stands, so an active shield reads at
 ## a glance even from across the level.
 ##
 ## The shield follows the figure for free: it is parented to the
 ## Character (whose origin is the body center) and needs no
-## positioning. When the shield ends, the visualization answers with
-## the moment itself:
+## positioning — and its rotation tracks the character's own body
+## visual (see the 2026-12-05 rework above). When the shield ends, the
+## visualization answers with the moment itself:
 ##
 ##   BLOCK — the blocked attack (#255: the shield absorbs ONE hit)
 ##     pops the shield: it swells, scatters team-tinted flecks and
@@ -95,6 +104,16 @@ var _sparkle_angles: PackedFloat32Array = []
 ## sparkle angles).
 var _fleck_angles: PackedFloat32Array = []
 
+## Issue #769 rework 2 (owner 2026-12-05): the figure's body visual —
+## the node whose rotation IS the figure's rendered orientation
+## (FigurePose writes the gravity-aligned base, CharacterAnimator adds
+## the walk tilt on top). Resolved the way Player._attach_animator
+## picks it (the first VISIBLE body-child Control, FigurePose's own
+## body rule) and re-resolved while the shield stands: a team-shape
+## change swaps the visual node. No body visual (a bare test figure)
+## means no tilt — the shield keeps the world frame.
+var _body_visual: Control
+
 
 func _init() -> void:
 	for i in 5:
@@ -117,6 +136,9 @@ static func raise(figure: Node2D) -> ShieldBubble:
 	if figure_shape is String and SHAPES.has(figure_shape):
 		bubble.shape = figure_shape
 	figure.add_child(bubble)
+	# Issue #769 rework 2: latch the body visual whose rotation the
+	# shield mirrors (re-resolved per frame while the shield stands).
+	bubble._resolve_body_visual()
 	return bubble
 
 
@@ -133,6 +155,7 @@ func dismiss() -> void:
 
 
 func _process(delta: float) -> void:
+	_track_body_orientation()
 	_clock += delta
 	if state != State.HOLD:
 		var duration := BREAK_TIME if state == State.BREAK else FADE_TIME
@@ -140,6 +163,38 @@ func _process(delta: float) -> void:
 			queue_free()
 			return
 	queue_redraw()
+
+
+## Issue #769 rework 2 (owner 2026-12-05): mirror the body visual's
+## rotation — the character's own orientation (the gravity-aligned
+## base FigurePose writes every physics frame plus the animator's walk
+## tilt), so the shield silhouette FITS the character's shape in the
+## character's stance. Re-resolves the visual when it goes away or
+## hides (a team-shape change swaps the node); the end animations
+## track too — the burst inherits the figure's stance.
+func _track_body_orientation() -> void:
+	if _body_visual == null or not is_instance_valid(_body_visual) \
+				or not _body_visual.visible:
+		_resolve_body_visual()
+	if _body_visual != null:
+		rotation = _body_visual.rotation
+
+
+## Find the figure's live body visual: the first VISIBLE Control child
+## that FigurePose counts as a body child (the modular character, or
+## the authored square ColorRect before it is swapped out) — the same
+## rule the animator is pointed at, so shield and body never disagree
+## about which node is "the figure".
+func _resolve_body_visual() -> void:
+	_body_visual = null
+	var figure := get_parent()
+	if figure == null:
+		return
+	for child in figure.get_children():
+		var ctrl := child as Control
+		if ctrl != null and ctrl.visible and FigurePose.is_body_child(ctrl):
+			_body_visual = ctrl
+			return
 
 
 func _draw() -> void:
